@@ -159,6 +159,8 @@ export interface WaitForTurnEndOptions {
 }
 
 const BLOCKED_MS = 3000;
+/** The Notification type Claude Code sends when it continues after a usage limit reset. */
+export const QUOTA_RESUMED = 'quota_auto_resume_fired';
 
 /**
  * Resolves with the first turn-ending condition. Only events the watcher emits while this
@@ -184,6 +186,10 @@ export function waitForTurnEnd(opts: WaitForTurnEndOptions): Promise<TurnOutcome
     let promptReported = false;
     let queryInFlight = false;
     let done = false;
+    let timeout: ReturnType<typeof setTimeout>;
+    /** When the last hook line came in; a usage-limit pause is measured from here. */
+    let lastEventAt = Date.now();
+    let deadline = Date.now() + opts.timeoutMs;
 
     const finish = (outcome: TurnOutcome): void => {
       if (done) return;
@@ -199,7 +205,17 @@ export function waitForTurnEnd(opts: WaitForTurnEndOptions): Promise<TurnOutcome
 
     const unsubscribe = watcher.on((ev) => {
       if (ev.session_id !== sessionId) return;
+      const quietFor = Date.now() - lastEventAt;
+      lastEventAt = Date.now();
       opts.onActivity?.();
+      // Claude Code has no notification for hitting a usage limit, only for continuing after
+      // one. The quiet stretch before that notification was the wait, so it does not count
+      // against the stage deadline.
+      if (ev.hook_event_name === 'Notification' && ev.notification_type === QUOTA_RESUMED) {
+        deadline += quietFor;
+        clearTimeout(timeout);
+        timeout = setTimeout(() => finish({ kind: 'timeout' }), Math.max(0, deadline - Date.now()));
+      }
       if (ev.hook_event_name === 'SessionEnd') {
         finish({ kind: 'exited', reason: ev.reason ?? 'session_end' });
       } else if (
@@ -278,7 +294,7 @@ export function waitForTurnEnd(opts: WaitForTurnEndOptions): Promise<TurnOutcome
       evaluate();
     }, pollMs);
 
-    const timeout = setTimeout(() => finish({ kind: 'timeout' }), opts.timeoutMs);
+    timeout = setTimeout(() => finish({ kind: 'timeout' }), opts.timeoutMs);
     if (opts.signal?.aborted) {
       onAbort();
       return;
