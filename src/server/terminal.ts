@@ -2,6 +2,7 @@ import { accessSync, chmodSync, constants } from 'node:fs';
 import { STATUS_CODES, type IncomingMessage, type Server } from 'node:http';
 import { createRequire } from 'node:module';
 import type { Duplex } from 'node:stream';
+import { randomBytes } from 'node:crypto';
 import type { Hono } from 'hono';
 import { WebSocketServer, type RawData, type WebSocket } from 'ws';
 import { cleanHerdrEnv } from '../core/terminal/herdr-client.js';
@@ -9,6 +10,7 @@ import { DEFAULT_HERDR_SESSION } from '../core/terminal/herdr.js';
 import type { PaneRef, TerminalHost } from '../core/terminal/types.js';
 import { loadRunState, type RunState } from '../core/run/run-state.js';
 import type { RunStore } from '../core/store/runs.js';
+import { TICKET_PREAUTH, type TicketEnv } from './security.js';
 
 /** The slice of a node-pty terminal this endpoint uses. */
 export interface PtyLike {
@@ -90,7 +92,13 @@ export interface TerminalDeps {
   loadState?: (runDir: string) => Promise<RunState>;
   env?: () => NodeJS.ProcessEnv;
   limits?: { perRun?: number; total?: number; idleMs?: number };
+  /** Clock for ticket expiry (tests). */
+  now?: () => number;
 }
+
+/** How long a terminal ticket may be used after it is minted. */
+export const TICKET_TTL_MS = 30_000;
+const MAX_TICKETS = 256;
 
 export interface TerminalEndpoint {
   /** Registers the guarded route. Call after the token guard so it is covered. */
@@ -140,6 +148,23 @@ export function createTerminal(deps: TerminalDeps): TerminalEndpoint {
   const perRun = deps.limits?.perRun ?? TERMINAL_LIMITS.perRun;
   const total = deps.limits?.total ?? TERMINAL_LIMITS.total;
   const idleMs = deps.limits?.idleMs ?? TERMINAL_LIMITS.idleMs;
+  const now = deps.now ?? Date.now;
+  /** Unused tickets: value -> the run it is for and when it stops working. */
+  const tickets = new Map<string, { runId: string; expires: number }>();
+  const mintTicket = (runId: string): string => {
+    const t = now();
+    for (const [k, v] of tickets) if (v.expires <= t) tickets.delete(k);
+    while (tickets.size >= MAX_TICKETS) tickets.delete(tickets.keys().next().value as string);
+    const ticket = randomBytes(32).toString('base64url');
+    tickets.set(ticket, { runId, expires: t + TICKET_TTL_MS });
+    return ticket;
+  };
+  /** Single use: a presented ticket is gone whether or not it was valid for this run. */
+  const takeTicket = (ticket: string, runId: string): boolean => {
+    const entry = tickets.get(ticket);
+    tickets.delete(ticket);
+    return entry !== undefined && entry.runId === runId && entry.expires > now();
+  };
   const wss = new WebSocketServer({ noServer: true, maxPayload: 1024 * 1024 });
   const perRunCount = new Map<string, number>();
   let open = 0;
@@ -331,6 +356,13 @@ export function createTerminal(deps: TerminalDeps): TerminalEndpoint {
     register(app) {
       // Only reached by plain HTTP (a WebSocket upgrade is answered by `upgrade`, which runs
       // the request through this route for the host, origin and token checks first).
+      // A browser WebSocket cannot send the token header, so the page fetches a one-time ticket
+      // here (header auth, like any API call) and puts it in the socket URL.
+      app.post('/api/runs/:id/terminal-ticket', (c) => {
+        const id = c.req.param('id');
+        if (!deps.runs.getRun(id)) return c.json({ error: 'run not found' }, 404);
+        return c.json({ ticket: mintTicket(id) });
+      });
       app.get('/api/runs/:id/terminal', (c) => {
         c.header(RUN_ID_HEADER, c.req.param('id'));
         return c.text('WebSocket upgrade required', 426);
@@ -347,8 +379,25 @@ export function createTerminal(deps: TerminalDeps): TerminalEndpoint {
           }
           const host = req.headers.host ?? 'localhost';
           // The raw path goes through untouched (no decoding here); Hono reads the run id.
-          const path = (req.url ?? '').split('?')[0];
-          const res = await app.fetch(new Request(`http://${host}${path}`, { headers }));
+          const [path = '', query = ''] = (req.url ?? '').split('?', 2);
+          // A valid ticket for exactly this run (plus the page's own Origin) stands in for the
+          // token. The query is never forwarded, so the ticket cannot reach a log.
+          const env: TicketEnv = {};
+          const ticket = new URLSearchParams(query).get('ticket');
+          if (ticket) {
+            let runId: string | undefined;
+            try {
+              runId = decodeURIComponent(path.split('/')[3] ?? '');
+            } catch {
+              runId = undefined;
+            }
+            const origin = req.headers.origin;
+            const sameOrigin = origin === `http://${host}` || origin === `https://${host}`;
+            if (runId !== undefined && takeTicket(ticket, runId) && sameOrigin) {
+              env[TICKET_PREAUTH] = path;
+            }
+          }
+          const res = await app.fetch(new Request(`http://${host}${path}`, { headers }), env);
           const runId = res.headers.get(RUN_ID_HEADER);
           // 426 means the guards passed and the route is the terminal one.
           if (res.status !== 426 || runId === null) {

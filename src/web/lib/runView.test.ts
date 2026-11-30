@@ -104,6 +104,22 @@ describe('summarizeEvent resume and review events', () => {
   });
 });
 
+describe('summarizeEvent plain-English labels', () => {
+  it('labels the resume and terminal-handling events', () => {
+    const sum = (type: string) => summarizeEvent({ type, payload: {} });
+    expect(sum('resume.plan_accepted')).toBe('Picked up the plan the planner had already finished');
+    for (const t of [
+      'agent.trust_dialog_accepted',
+      'agent.add_dir_accepted',
+      'agent.read_failed',
+      'agent.start_timeout',
+      'agent.send_unconfirmed',
+    ]) {
+      expect(sum(t)).not.toBe(t);
+    }
+  });
+});
+
 describe('stageStrip', () => {
   it('shows a completed run with every step done', () => {
     const stages = [

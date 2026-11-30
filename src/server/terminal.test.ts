@@ -313,6 +313,109 @@ describe('terminal websocket: who may connect', () => {
   });
 });
 
+describe('terminal websocket: tickets', () => {
+  let clock: number;
+  beforeEach(async () => {
+    clock = 1_000_000;
+    seedRun();
+    seedRun({ id: 'r20260101-bbbbbb' });
+    await start({ now: () => clock });
+  });
+
+  const mint = async (id = RUN, headers: Record<string, string> = { [TOKEN_HEADER]: TOKEN }) =>
+    fetch(`http://127.0.0.1:${port}/api/runs/${id}/terminal-ticket`, { method: 'POST', headers });
+  const ticketOf = async (id = RUN) =>
+    ((await (await mint(id)).json()) as { ticket: string }).ticket;
+  const origin = () => `http://127.0.0.1:${port}`;
+  const withTicket = (ticket: string, id = RUN, headers: Record<string, string> = {}) => {
+    const path = `/api/runs/${id}/terminal?ticket=${ticket}`;
+    return {
+      path,
+      headers: { origin: origin(), ...headers },
+    };
+  };
+  const refusedAt = (path: string, headers: Record<string, string>) =>
+    new Promise<number>((resolve) => {
+      const ws = new WebSocket(`ws://127.0.0.1:${port}${path}`, { headers });
+      ws.on('unexpected-response', (_req, res) => resolve(res.statusCode ?? 0));
+      ws.on('error', () => {});
+    });
+
+  it('mint requires auth', async () => {
+    expect((await mint(RUN, {})).status).toBe(401);
+    expect((await mint(RUN, { [TOKEN_HEADER]: 'nope' })).status).toBe(401);
+  });
+
+  it('mints a 32-byte base64url ticket', async () => {
+    const t = await ticketOf();
+    expect(t).toMatch(/^[A-Za-z0-9_-]{43}$/);
+  });
+
+  it('a valid ticket connects without the token header', async () => {
+    const t = await ticketOf();
+    const w = withTicket(t);
+    const c = await ready(w.path, w.headers);
+    expect(ptys).toHaveLength(1);
+    c.ws.close();
+    await c.closed;
+  });
+
+  it('rejects a reused ticket', async () => {
+    const t = await ticketOf();
+    const w = withTicket(t);
+    const c = await ready(w.path, w.headers);
+    expect(await refusedAt(w.path, w.headers)).toBe(401);
+    c.ws.close();
+    await c.closed;
+  });
+
+  it('rejects an expired ticket', async () => {
+    const t = await ticketOf();
+    clock += 30_001;
+    const w = withTicket(t);
+    expect(await refusedAt(w.path, w.headers)).toBe(401);
+    expect(ptys).toEqual([]);
+  });
+
+  it("rejects run A's ticket on run B", async () => {
+    const t = await ticketOf(RUN);
+    const w = withTicket(t, 'r20260101-bbbbbb');
+    expect(await refusedAt(w.path, w.headers)).toBe(401);
+    // The attempt used the ticket up.
+    const same = withTicket(t, RUN);
+    expect(await refusedAt(same.path, same.headers)).toBe(401);
+  });
+
+  it('rejects a valid ticket from a foreign Origin, or with none', async () => {
+    const t = await ticketOf();
+    const { path } = withTicket(t);
+    expect(await refusedAt(path, { origin: 'http://evil.example' })).toBe(403);
+    const t2 = await ticketOf();
+    expect(await refusedAt(withTicket(t2).path, {})).toBe(401);
+    expect(ptys).toEqual([]);
+  });
+
+  it('still applies the Host guard', async () => {
+    const t = await ticketOf();
+    const w = withTicket(t);
+    expect(await refusedAt(w.path, { ...w.headers, host: 'evil.example' })).toBe(403);
+  });
+
+  it('does not accept ?ticket= on any other API route', async () => {
+    const t = await ticketOf();
+    for (const path of [
+      `/api/health?ticket=${t}`,
+      `/api/session?ticket=${t}`,
+      `/api/runs/${RUN}?ticket=${t}`,
+    ]) {
+      const res = await fetch(`http://127.0.0.1:${port}${path}`, { headers: { origin: origin() } });
+      expect(res.status).toBe(401);
+    }
+    const plain = await fetch(`http://127.0.0.1:${port}/api/runs/${RUN}/terminal?ticket=${t}`);
+    expect(plain.status).toBe(401);
+  });
+});
+
 describe('terminal websocket: which runs have a terminal', () => {
   beforeEach(async () => {
     await start();

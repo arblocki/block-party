@@ -337,6 +337,18 @@ export function summarizeEvent(event: Pick<RunEvent, 'type' | 'payload'>): strin
       return p.state === 'working'
         ? 'After a restart: the agent is still running in its terminal'
         : "After a restart: the agent's terminal is still open";
+    case 'resume.plan_accepted':
+      return 'Picked up the plan the planner had already finished';
+    case 'agent.trust_dialog_accepted':
+      return "Confirmed the folder trust prompt in the agent's terminal";
+    case 'agent.add_dir_accepted':
+      return 'Allowed the agent to use the run folder in its terminal';
+    case 'agent.read_failed':
+      return `Could not read the agent's terminal${s('error') ? `: ${s('error')}` : ''}`;
+    case 'agent.start_timeout':
+      return 'The agent was slow to start';
+    case 'agent.send_unconfirmed':
+      return 'Not sure the agent received the message yet';
     case 'resume.reattached':
     case 'agent.reattached':
       return 'Re-attached to the agent that was still running';

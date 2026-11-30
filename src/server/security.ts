@@ -8,6 +8,10 @@ export const TOKEN_HEADER = 'x-block-party-token';
  *  sibling apps on the same parent domain can't set or overwrite it. */
 export const SESSION_COOKIE = '__Host-bp_session';
 
+/** Key in the `app.fetch` environment naming the one path a validated ticket opens. */
+export const TICKET_PREAUTH: unique symbol = Symbol('bp.ticketPreauth');
+export type TicketEnv = { [TICKET_PREAUTH]?: string };
+
 /** Parses BLOCK_PARTY_ALLOWED_HOSTS: comma-separated `host[:port]` values, lowercased. */
 export function parseAllowedHosts(value: string | undefined): string[] {
   return (value ?? '')
@@ -61,6 +65,12 @@ export function hostGuard(
  */
 export function tokenGuard(token: string): MiddlewareHandler {
   return async (c, next) => {
+    // The terminal upgrade is replayed by the server itself, which sets this in the request's
+    // environment (a real client cannot) after validating a one-time ticket for exactly this path.
+    if ((c.env as TicketEnv | undefined)?.[TICKET_PREAUTH] === c.req.path) {
+      await next();
+      return;
+    }
     const header = c.req.header(TOKEN_HEADER);
     if (header) {
       // Truthiness, not `!== undefined`: an empty header falls through to the cookie.

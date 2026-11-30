@@ -2,6 +2,7 @@ import { FitAddon } from '@xterm/addon-fit';
 import { Terminal } from '@xterm/xterm';
 import '@xterm/xterm/css/xterm.css';
 import { useEffect, useRef, useState } from 'react';
+import { api, ApiError } from '../api';
 import {
   closeNotice,
   resizeFrame,
@@ -59,31 +60,57 @@ export default function RunTerminal({
     };
     refit();
 
-    const ws = new WebSocket(terminalSocketUrl(runId, window.location));
-    ws.binaryType = 'arraybuffer';
-    socketRef.current = ws;
+    let ws: WebSocket | null = null;
     let opened = false;
+    let cancelled = false;
     const send = (data: string | Uint8Array<ArrayBuffer>) => {
-      if (ws.readyState === WebSocket.OPEN) ws.send(data);
+      if (ws && ws.readyState === WebSocket.OPEN) ws.send(data);
     };
-    ws.onopen = () => {
-      opened = true;
-      setPhase('connected');
-      send(resizeFrame(term.cols, term.rows));
-      term.focus();
-    };
-    ws.onmessage = (e: MessageEvent<string | ArrayBuffer>) => {
-      term.write(typeof e.data === 'string' ? e.data : new Uint8Array(e.data));
-    };
-    ws.onclose = (e) => {
-      setPhase('closed');
-      onClosedRef.current(
-        userClosed.current
-          ? { kind: 'ended', message: 'Disconnected. The agent is still running.' }
-          : closeNotice(e.code, e.reason, opened),
-      );
+    const connect = (ticket: string) => {
+      const sock = new WebSocket(terminalSocketUrl(runId, window.location, ticket));
+      ws = sock;
+      sock.binaryType = 'arraybuffer';
+      socketRef.current = sock;
+      sock.onopen = () => {
+        opened = true;
+        setPhase('connected');
+        send(resizeFrame(term.cols, term.rows));
+        term.focus();
+      };
+      sock.onmessage = (e: MessageEvent<string | ArrayBuffer>) => {
+        term.write(typeof e.data === 'string' ? e.data : new Uint8Array(e.data));
+      };
+      sock.onclose = (e) => {
+        setPhase('closed');
+        onClosedRef.current(
+          userClosed.current
+            ? { kind: 'ended', message: 'Disconnected. The agent is still running.' }
+            : closeNotice(e.code, e.reason, opened),
+        );
+      };
     };
     const encoder = new TextEncoder();
+    // A browser WebSocket cannot send the token header: trade it for a one-time ticket first.
+    void api<{ ticket: string }>(`/api/runs/${encodeURIComponent(runId)}/terminal-ticket`, {
+      method: 'POST',
+    }).then(
+      ({ ticket }) => {
+        if (!cancelled) connect(ticket);
+      },
+      (e: unknown) => {
+        if (cancelled) return;
+        setPhase('closed');
+        const refused = e instanceof ApiError && (e.status === 401 || e.status === 403);
+        onClosedRef.current(
+          refused
+            ? closeNotice(1006, '', false)
+            : {
+                kind: 'unavailable',
+                message: `Embedded terminal unavailable: ${e instanceof Error ? e.message : 'the server could not be reached.'}`,
+              },
+        );
+      },
+    );
     const input = term.onData((d) => send(encoder.encode(d)));
     const resized = term.onResize(({ cols, rows }) => send(resizeFrame(cols, rows)));
     const observer = new ResizeObserver(refit);
@@ -98,8 +125,11 @@ export default function RunTerminal({
 
     return () => {
       userClosed.current = true;
-      ws.onclose = null;
-      ws.close(1000);
+      cancelled = true;
+      if (ws) {
+        ws.onclose = null;
+        ws.close(1000);
+      }
       socketRef.current = null;
       input.dispose();
       resized.dispose();
