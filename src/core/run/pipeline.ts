@@ -246,8 +246,14 @@ async function patchState(ctx: Ctx, patch: Partial<RunState>) {
   ctx.rec.state(ctx.st);
 }
 
-function describeSession(ctx: Ctx, session: ImplementerSession | undefined = ctx.session): string {
-  return session ? ` Attach: ${ctx.deps.adapter.describe(session)}` : '';
+/**
+ * The command to attach to the agent a stopped run was waiting on: the implementer's, or the
+ * planner's before an implementer exists. It goes in the item's `attach` field, which the app
+ * shows with a Copy button, never in the note text.
+ */
+function stoppedAttach(ctx: Ctx): string | null {
+  const session = ctx.session ?? ctx.plannerSession;
+  return session ? ctx.deps.adapter.describe(session) : null;
 }
 
 /** How a stage execution ends when `e` interrupts it. */
@@ -350,11 +356,11 @@ function openEndDecision(ctx: Ctx, e: unknown): void {
         'cap_reached',
         'Fix-round cap reached',
         note,
-        attachCommand(ctx),
+        stoppedAttach(ctx),
         RESUME_OPTIONS,
       );
     } else {
-      ctx.rec.openDecision('blocked', 'Run blocked', note, attachCommand(ctx), RESUME_OPTIONS);
+      ctx.rec.openDecision('blocked', 'Run blocked', note, stoppedAttach(ctx), RESUME_OPTIONS);
     }
   } else {
     ctx.rec.openDecision('failed', 'Run failed', note, null);
@@ -757,10 +763,17 @@ async function planStep(
   feedback: string | null,
   /** A resume: a planner still working in its live terminal is waited on, not prompted again. */
   reattach = false,
+  /**
+   * A resume: the version whose turn is picked up again (the one after the last recorded
+   * version), and whether that turn already finished (its plan and report are on disk), in
+   * which case it is judged as it stands and nothing is sent.
+   */
+  resumeAt?: { n: number; finished: boolean },
 ): Promise<void> {
   const { deps, input, runDir } = ctx;
   if (input.description === undefined) throw new Error('This run has no description to plan');
-  const n = await nextPlanVersion(runDir);
+  const n = resumeAt?.n ?? (await nextPlanVersion(runDir));
+  let finished = resumeAt?.finished === true;
   await setStage(ctx, 'planning', n > 1 ? `version ${n}` : null);
   const planPath = join(runDir, 'plans', `v${n}.md`);
   const previous = n > 1 ? join(runDir, 'plans', `v${n - 1}.md`) : null;
@@ -789,7 +802,12 @@ async function planStep(
     await writePlannerFiles(ctx);
     let outcome: TurnOutcome;
     const headBefore = await deps.git.headSha(ctx.st.worktreePath);
-    if (ctx.plannerSession) {
+    if (finished) {
+      // The planner finished while block-party was not looking: judge what it left.
+      finished = false;
+      outcome = { kind: 'report' };
+      ctx.rec.event('resume.plan_accepted', { version: n });
+    } else if (ctx.plannerSession) {
       const session = ctx.plannerSession;
       const tryAttach = reattach;
       reattach = false;
@@ -819,8 +837,8 @@ async function planStep(
       outcome = started.outcome;
     }
     // A resume may have relaunched the pane under a new label.
-    const label = ctx.plannerSession.paneLabel ?? null;
-    if (ctx.st.planner && ctx.st.planner.paneLabel !== label) {
+    const label = ctx.plannerSession?.paneLabel ?? null;
+    if (ctx.plannerSession && ctx.st.planner && ctx.st.planner.paneLabel !== label) {
       await patchState(ctx, { planner: { ...ctx.st.planner, paneLabel: label } });
     }
     await judgeTurn(ctx, outcome, kind, n, headBefore, { planner: true });
@@ -846,7 +864,7 @@ async function planStep(
         if (!read.ok) {
           throw new Halt(
             'blocked',
-            `The plan is still invalid after one retry:\n- ${read.errors.join('\n- ')}${describeSession(ctx, ctx.plannerSession)}`,
+            `The plan is still invalid after one retry:\n- ${read.errors.join('\n- ')}`,
           );
         }
       }
@@ -982,7 +1000,6 @@ async function judgeTurn(
   const { deps, st } = ctx;
   const planner = extra.planner === true;
   const who = planner ? 'Planner' : 'Implementer';
-  const attach = describeSession(ctx, planner ? ctx.plannerSession : ctx.session);
   if (outcome.kind !== 'report') {
     const why =
       outcome.kind === 'permission'
@@ -992,39 +1009,36 @@ async function judgeTurn(
           : outcome.kind === 'no_report'
             ? `finished without a report${outcome.detail ? ` (${outcome.detail})` : ''}`
             : 'timed out';
-    throw new Halt('blocked', `${who} ${why} during ${kind}-${n}.${attach}`);
+    throw new Halt('blocked', `${who} ${why} during ${kind}-${n}.`);
   }
   const read = await readReport(ctx.reportPath);
   if ('missing' in read) {
-    throw new Halt(
-      'blocked',
-      `${who} reported but report.json is missing (${kind}-${n}).${attach}`,
-    );
+    throw new Halt('blocked', `${who} reported but report.json is missing (${kind}-${n}).`);
   }
   await mkdir(join(ctx.runDir, 'reports'), { recursive: true });
   await rename(ctx.reportPath, join(ctx.runDir, 'reports', `${kind}-${n}.json`)).catch(
     () => undefined,
   );
   if (!read.ok) {
-    throw new Halt('blocked', `Invalid report.json (${kind}-${n}): ${read.error}.${attach}`);
+    throw new Halt('blocked', `Invalid report.json (${kind}-${n}): ${read.error}.`);
   }
   const report = read.report;
   if (report.status === 'blocked') {
     for (const q of report.questions) ctx.rec.event('question', { question: q });
     throw new Halt(
       'blocked',
-      `${who} is blocked and has questions: ${report.questions.join(' | ')}.${attach}`,
+      `${who} is blocked and has questions: ${report.questions.join(' | ')}.`,
     );
   }
   if (report.status === 'partial') {
-    throw new Halt('blocked', `${who} reported partial work: ${report.summary}.${attach}`);
+    throw new Halt('blocked', `${who} reported partial work: ${report.summary}.`);
   }
   const problem = extra.validate?.(report);
-  if (problem) throw new Halt('blocked', `${problem}.${attach}`);
+  if (problem) throw new Halt('blocked', `${problem}.`);
 
   const wt = st.worktreePath;
   if (!(await deps.git.isClean(wt))) {
-    throw new Halt('blocked', `Worktree has uncommitted changes after ${kind}-${n}.${attach}`);
+    throw new Halt('blocked', `Worktree has uncommitted changes after ${kind}-${n}.`);
   }
   const head = await deps.git.headSha(wt);
   if (planner) {
@@ -1032,7 +1046,7 @@ async function judgeTurn(
     if (head !== prevHead) {
       throw new Halt(
         'blocked',
-        `Planner moved HEAD (${prevHead.slice(0, 7)} to ${head.slice(0, 7)}) during ${kind}-${n}.${attach}`,
+        `Planner moved HEAD (${prevHead.slice(0, 7)} to ${head.slice(0, 7)}) during ${kind}-${n}.`,
       );
     }
     return report;
@@ -1041,7 +1055,7 @@ async function judgeTurn(
   if (needCommit) {
     const commits = head === prevHead ? [] : await deps.git.commitsBetween(wt, prevHead, head);
     if (commits.length === 0) {
-      throw new Halt('blocked', `No new commits after ${kind}-${n}.${attach}`);
+      throw new Halt('blocked', `No new commits after ${kind}-${n}.`);
     }
   }
   await patchState(ctx, { headSha: head });
@@ -1141,7 +1155,7 @@ async function checksGreen(ctx: Ctx): Promise<void> {
     if (usedCheckFix >= policy.maxCheckFixRounds) {
       throw new Halt(
         'blocked',
-        `Local CI still failing (${names}) after ${usedCheckFix} fix round(s).${describeSession(ctx)}`,
+        `Local CI still failing (${names}) after ${usedCheckFix} fix round(s).`,
         true,
       );
     }
@@ -1384,7 +1398,7 @@ async function askCiGap(ctx: Ctx, failure: CiFailure, used: number): Promise<voi
   if (answer!.choice !== 'retry') {
     throw new Halt(
       'blocked',
-      `Stopped at your request: GitHub CI keeps failing (PR #${failure.prNumber}).${describeSession(ctx)}`,
+      `Stopped at your request: GitHub CI keeps failing (PR #${failure.prNumber}).`,
     );
   }
 }
@@ -1405,13 +1419,13 @@ async function publishOnce(ctx: Ctx): Promise<CiFailure | null> {
   const head = await deps.git.headSha(wt);
   const last = ctx.rounds[ctx.rounds.length - 1];
   if (!(await deps.git.isClean(wt))) {
-    throw new Halt('blocked', `Worktree is dirty before publishing.${describeSession(ctx)}`);
+    throw new Halt('blocked', `Worktree is dirty before publishing.`);
   }
   if (!ctx.lastChecks?.passed || ctx.lastChecks.headSha !== head || last?.reviewedSha !== head) {
     throw new Halt(
       'blocked',
       `HEAD ${head.slice(0, 7)} is not the commit that passed local CI and was reviewed ` +
-        `(CI: ${ctx.lastChecks?.headSha.slice(0, 7) ?? 'none'}, review: ${last?.reviewedSha.slice(0, 7) ?? 'none'}).${describeSession(ctx)}`,
+        `(CI: ${ctx.lastChecks?.headSha.slice(0, 7) ?? 'none'}, review: ${last?.reviewedSha.slice(0, 7) ?? 'none'}).`,
     );
   }
   await setStage(ctx, 'publishing');
@@ -1509,10 +1523,7 @@ async function afterPublish(
     return { head, prNumber: pr.prNumber, checks: ci.checks };
   }
   if (ci.state === 'timeout') {
-    throw new Halt(
-      'blocked',
-      `Timed out waiting for GitHub CI on PR #${pr.prNumber}.${describeSession(ctx)}`,
-    );
+    throw new Halt('blocked', `Timed out waiting for GitHub CI on PR #${pr.prNumber}.`);
   }
   await restForReview(ctx, `PR #${pr.prNumber} ${pr.url} (CI: ${ci.state})`);
   return null;
@@ -1580,7 +1591,6 @@ const resumeSteps: ResumeSteps = {
   requireOpenPr,
   loopEnv: env,
   halt: (note) => new Halt('blocked', note),
-  describeSession: (ctx) => describeSession(ctx),
 };
 
 export async function continueRun(
@@ -1731,7 +1741,7 @@ async function requireOpenPr(ctx: Ctx): Promise<void> {
   if (pr.state !== undefined && pr.state !== 'open') {
     throw new Halt(
       'blocked',
-      `Publish failed (pr_closed): PR #${pr.number} is ${pr.state}; not opening a second one for ${st.branch}.${describeSession(ctx)}`,
+      `Publish failed (pr_closed): PR #${pr.number} is ${pr.state}; not opening a second one for ${st.branch}.`,
     );
   }
 }

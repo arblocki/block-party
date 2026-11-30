@@ -5,7 +5,7 @@
  * keep their values, and a worktree that was touched since the run stopped is not guessed at:
  * the owner is asked first.
  */
-import { readdir, readFile } from 'node:fs/promises';
+import { readdir, readFile, stat } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { TurnOutcome } from '../agents/types.js';
 import type { ChecksRunResult } from '../checks/run.js';
@@ -14,7 +14,8 @@ import type { StageKind, StageRow } from '../store/runs.js';
 import type { Ctx } from './context.js';
 import { throwIfAborted } from './pipeline-helpers.js';
 import { RESUME_CONFLICT_OPTIONS, RESUME_CONFLICT_TITLE, RESUME_OPTIONS } from './rest-decision.js';
-import type { Report } from './report.js';
+import { parsePlan } from './plan.js';
+import { readReport, type Report } from './report.js';
 import {
   feedbackDuties,
   findingOfKey,
@@ -237,7 +238,12 @@ export function fixBaseOf(stages: StageEvidence[]): Ctx['fixBase'] {
 export interface ResumeSteps {
   setStage(ctx: Ctx, stage: RunStage, note: string | null, resume?: boolean): Promise<void>;
   patchState(ctx: Ctx, patch: Partial<Ctx['st']>): Promise<void>;
-  planStep(ctx: Ctx, feedback: string | null, reattach?: boolean): Promise<void>;
+  planStep(
+    ctx: Ctx,
+    feedback: string | null,
+    reattach?: boolean,
+    resumeAt?: { n: number; finished: boolean },
+  ): Promise<void>;
   implement(ctx: Ctx): Promise<void>;
   judgeTurn(
     ctx: Ctx,
@@ -266,7 +272,6 @@ export interface ResumeSteps {
   requireOpenPr(ctx: Ctx): Promise<void>;
   loopEnv: LoopEnv;
   halt(note: string): Error;
-  describeSession(ctx: Ctx): string;
 }
 
 /** What a fix turn's report must account for. */
@@ -438,6 +443,32 @@ function targetStage(point: ResumePoint, st: Ctx['st']): RunStage {
   }
 }
 
+/**
+ * The planner turn a resume picks up: the version after the last recorded one (a plan file
+ * that was never recorded is not a version), and whether that turn finished while block-party
+ * was not looking: a valid plan file `plans/v<n>.md` and a valid report.json written after the
+ * turn's stage began.
+ */
+async function planTurnState(ctx: Ctx): Promise<{ n: number; finished: boolean }> {
+  const n = Math.max(0, ...ctx.rec.listPlans().map((p) => p.version)) + 1;
+  const none = { n, finished: false };
+  const stage = ctx.deps.store
+    ?.listStages(ctx.st.id)
+    .filter((s) => s.kind === 'plan' && s.round === n)
+    .at(-1);
+  if (!stage) return none;
+  const startedAt = Date.parse(stage.startedAt);
+  try {
+    const written = (await stat(ctx.reportPath)).mtimeMs;
+    if (Number.isNaN(startedAt) || written < startedAt) return none;
+    if (!(await readReport(ctx.reportPath)).ok) return none;
+    const text = await readFile(join(ctx.runDir, 'plans', `v${n}.md`), 'utf8');
+    return { n, finished: parsePlan(text).ok };
+  } catch {
+    return none;
+  }
+}
+
 /** Puts back what a resting run's context would have had but a stopped run's lacks. */
 function restoreEvidence(ctx: Ctx, stages: StageEvidence[], head: string): void {
   // A round's findings file says which commit it reviewed; the stage row is the record.
@@ -544,7 +575,7 @@ export async function resumeRun(
 
   switch (point.kind) {
     case 'plan':
-      await steps.planStep(ctx, point.feedback, true);
+      await steps.planStep(ctx, point.feedback, true, await planTurnState(ctx));
       return;
     case 'turn':
       await resumeTurn(ctx, point, steps, from === 'blocked' ? stageNote : null);
