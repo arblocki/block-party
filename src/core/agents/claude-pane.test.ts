@@ -9,8 +9,9 @@ import {
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { HerdrError } from '../terminal/herdr-client.js';
+import { HerdrError, type JsonObject } from '../terminal/herdr-client.js';
 import type { AgentState, PaneRef, TerminalHost } from '../terminal/types.js';
+import { createHerdrHost } from '../terminal/herdr.js';
 import { createPaneClaude } from './claude-pane.js';
 import { ShutdownError } from '../run/pipeline-helpers.js';
 import { HookWatcher } from './hook-events.js';
@@ -396,6 +397,27 @@ describe('createPaneClaude', () => {
     expect(host.keys).toEqual([['Enter']]);
     expect(outcome.kind).toBe('report');
     expect(host.stateQueue).toEqual([]);
+  });
+
+  it("send treats herdr's done state as idle", async () => {
+    const { a, session } = await started();
+    const pane: PaneRef = { session: 's', label: 'l', cwd: '/x' };
+    const real = createHerdrHost({
+      session: 's',
+      client: {
+        socketPath: '/none',
+        call: async (method): Promise<JsonObject> =>
+          method === 'pane.list'
+            ? { panes: [{ pane_id: 'p1', label: pane.label, cwd: pane.cwd }] }
+            : { pane: { agent_status: 'done' } },
+      },
+    });
+    host.agentState = () => real.agentState(pane);
+    host.stateQueue = [];
+    const o = await a.send(session, input, 'x');
+    // Reached the submit step instead of timing out waiting for idle.
+    expect(o).toEqual({ kind: 'no_report', detail: 'message was not submitted' });
+    expect(host.texts).toEqual(['x']);
   });
 
   it('send returns timeout when never idle, and not-submitted when unconfirmed', async () => {

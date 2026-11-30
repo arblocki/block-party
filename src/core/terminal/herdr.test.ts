@@ -282,7 +282,7 @@ describe('createHerdrHost', () => {
     });
     expect(await host.agentState(pane)).toBe('blocked');
     fake.on('pane.get', { pane: { agent_status: 'done' } });
-    expect(await host.agentState(pane)).toBe('unknown');
+    expect(await host.agentState(pane)).toBe('idle');
     expect(await host.list()).toEqual([pane]);
     expect(host.attachCommand(pane)).toContain('herdr --session bp-x');
     expect(host.attachCommand(pane)).toContain('bp-run-impl');
