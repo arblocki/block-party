@@ -79,4 +79,49 @@ describe('startServer and the queue', () => {
     expect(store.runs.listQueued().map((q) => q.runId)).toEqual(['r20260101-a00002']);
     await manager.shutdown(10);
   });
+
+  it('closes promptly while a client holds an SSE stream open', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'bp-index-'));
+    store = openStore(join(root, 'db.sqlite'));
+    const projectId = store.runs.upsertProject({
+      owner: 'o',
+      repo: 'r',
+      localPath: root,
+      defaultBase: 'main',
+    }).id;
+    const runId = 'r20260101-a00003';
+    store.runs.createQueuedRun(
+      {
+        id: runId,
+        projectId,
+        title: 't',
+        stageNote: null,
+        branch: '',
+        worktreePath: '',
+        runDir: join(root, runId),
+        baseRef: 'main',
+        baseSha: '',
+        headSha: null,
+        prNumber: null,
+        planPath: '',
+        planHash: '',
+        implementer: null,
+        rounds: { checkFix: 0, reviewFix: 0, ciFix: 0, feedback: 0, checkRuns: 0 },
+      },
+      { repo: root, baseRef: 'main', description: 't', config: loadRunConfig(root) },
+    );
+    server = await startServer({ github: {} as GitHubClient, store });
+    const ctl = new AbortController();
+    const res = await fetch(`http://127.0.0.1:${server.port}/api/runs/${runId}/stream`, {
+      headers: { 'x-block-party-token': server.token },
+      signal: ctl.signal,
+    });
+    if (!res.ok) throw new Error(`${res.status} ${await res.text()}`);
+    expect(res.headers.get('content-type')).toContain('text/event-stream');
+    const t0 = Date.now();
+    await server.close();
+    expect(Date.now() - t0).toBeLessThan(2500);
+    ctl.abort();
+    server = undefined;
+  });
 });

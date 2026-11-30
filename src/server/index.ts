@@ -25,6 +25,9 @@ export interface RunningServer {
   close: () => Promise<void>;
 }
 
+/** Longest the server waits for clients to go away on shutdown. */
+const SHUTDOWN_BOUND_MS = 3000;
+
 // src/server and dist/server are both two levels below the package root.
 const WEB_DIR = resolve(fileURLToPath(import.meta.url), '../../../dist/web');
 
@@ -80,7 +83,19 @@ export async function startServer(opts: {
         close: () =>
           new Promise((done) => {
             terminal.closeAll();
-            server.close(() => done());
+            // Hard bound: a client that still holds a connection must not stall the exit.
+            const bound = setTimeout(() => {
+              (server as Server).closeAllConnections();
+              done();
+            }, SHUTDOWN_BOUND_MS);
+            bound.unref();
+            server.close(() => {
+              clearTimeout(bound);
+              done();
+            });
+            // Open SSE streams and keep-alive sockets never end by themselves: they end now.
+            (server as Server).closeIdleConnections();
+            (server as Server).closeAllConnections();
           }),
       });
     });

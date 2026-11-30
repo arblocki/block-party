@@ -370,6 +370,8 @@ export function createTerminal(deps: TerminalDeps): TerminalEndpoint {
 
     closeAll() {
       for (const close of [...closers]) close();
+      // A viewer that does not answer the close handshake must not hold the shutdown.
+      for (const client of wss.clients) client.terminate();
     },
   };
 }
