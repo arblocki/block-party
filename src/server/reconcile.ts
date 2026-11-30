@@ -5,6 +5,7 @@ import { isFinalStop, readHookEvents } from '../core/agents/hook-events.js';
 import { RunConfigSchema } from '../core/run/config.js';
 import { reopenRestDecision, RESUME_OPTIONS } from '../core/run/rest-decision.js';
 import { interruptedBody } from '../core/run/pipeline-helpers.js';
+import { loadRunState, saveRunState } from '../core/run/run-state.js';
 import type { RunRow, RunStore } from '../core/store/runs.js';
 import type { AgentState, TerminalHost } from '../core/terminal/types.js';
 
@@ -194,6 +195,16 @@ export async function reconcileRuns(opts: ReconcileOptions): Promise<string[]> {
     const pane = await probePane(opts.terminal, run);
     const report = reportEvidence(runs, run);
     runs.updateRun(run.id, { stage: 'interrupted', stageNote: note });
+    // The dead process never wrote the new stage to run.json: bring it in line, or a resume
+    // would refuse the run. If it cannot be read, the database stays authoritative.
+    try {
+      const st = await loadRunState(run.runDir);
+      await saveRunState(run.runDir, { ...st, stage: 'interrupted', stageNote: note });
+    } catch (e) {
+      console.error(
+        `Could not update run.json for ${run.id}: ${e instanceof Error ? e.message : String(e)}`,
+      );
+    }
     runs.closeOpenQuestions(run.id);
     runs.appendEvent({
       runId: run.id,

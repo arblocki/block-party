@@ -3274,6 +3274,36 @@ describe('resume of a pane whose agent is still alive', () => {
     expect(store.listEvents(out.runId).map((e) => e.type)).toContain('resume.reattached');
   });
 
+  /** What a kill -9 leaves: the database says interrupted, run.json still says implementing. */
+  const killedHard = (runDir: string) => {
+    const file = join(runDir, 'run.json');
+    const st = JSON.parse(readFileSync(file, 'utf8')) as Record<string, unknown>;
+    writeFileSync(file, JSON.stringify({ ...st, stage: 'implementing', stageNote: null }));
+  };
+
+  it('resumes when run.json is stale (implementing) but the database says interrupted', async () => {
+    const { h, out } = await interrupted({ reattach: 'working' });
+    killedHard(out.runDir);
+    const next = await continueRun(out.runId, { kind: 'resume' }, h.deps);
+    expect(next.stage).toBe('awaiting_review');
+  });
+
+  it('reopens the stopped question when the resume throws while loading', async () => {
+    const { h, out, store } = await interrupted({ reattach: 'working' });
+    for (const d of store.listDecisions({ runId: out.runId, status: 'open' })) {
+      store.answerDecision(d.id, { choice: 'resume', note: null });
+    }
+    expect(store.listDecisions({ runId: out.runId, status: 'open' })).toHaveLength(0);
+    rmSync(join(out.runDir, 'inputs', 'config.json'));
+    await expect(continueRun(out.runId, { kind: 'resume' }, h.deps)).rejects.toThrow(
+      /no saved config/,
+    );
+    const open = store.listDecisions({ runId: out.runId, status: 'open' });
+    expect(open.map((d) => d.kind)).toEqual(['interrupted']);
+    expect(open[0]!.body).toContain('could not be resumed');
+    expect(store.getRun(out.runId)?.stage).toBe('interrupted');
+  });
+
   it('sends to the same session when the agent is not working', async () => {
     const { h, out } = await interrupted({ reattach: 'none' });
     const next = await continueRun(out.runId, { kind: 'resume' }, h.deps);

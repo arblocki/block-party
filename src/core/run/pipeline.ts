@@ -1666,6 +1666,7 @@ export async function continueRun(
       return outcomeFromState(light.st, runDir);
     }
     if (entry.kind === 'resume') {
+      await syncStoppedState(runId, runDir, deps);
       ctx = await loadContext(runId, deps, signal, 'resumable');
       // The owner is claimed now; a resume that stops before the run moves releases it again.
       ctx.rec.resume(ctx.st);
@@ -1723,7 +1724,7 @@ export async function continueRun(
     }
     // No context yet (nothing was loaded or moved): if the run is still resting, offer the
     // review again, then tell the caller.
-    await reopenIfResting(runId, runDir, deps, e);
+    await reopenIfResting(runId, runDir, deps, e, entry.kind === 'resume');
     throw e;
   }
   return outcomeOf(ctx);
@@ -1757,13 +1758,50 @@ function outcomeFromState(st: RunState, runDir: string): RunOutcome {
 }
 
 /** A continuation failed before it had a context: reopen the run's question if it rests. */
+/**
+ * The database is authoritative for a stopped run: a process killed with -9 never wrote its
+ * `interrupted` stage to run.json. Patches run.json to match before the resume loads it.
+ */
+async function syncStoppedState(runId: string, runDir: string, deps: PipelineDeps): Promise<void> {
+  const row = deps.store?.getRun(runId);
+  if (!row || !canResume(row.stage)) return;
+  const st = await loadRunState(runDir);
+  if (st.stage === row.stage) return;
+  await saveRunState(runDir, {
+    ...st,
+    stage: row.stage as RunState['stage'],
+    stageNote: row.stageNote,
+  });
+}
+
 async function reopenIfResting(
   runId: string,
   runDir: string,
   deps: PipelineDeps,
   e: unknown,
+  wasResume = false,
 ): Promise<void> {
   try {
+    // A resume that failed before it had a context (say, run.json could not be loaded): the
+    // run is still stopped, so its question comes back, whatever run.json says.
+    const row = deps.store?.getRun(runId);
+    if (row && canResume(row.stage) && wasResume) {
+      const rec = new RunRecorder(deps.createLog(runDir), deps.store);
+      rec.attach(runId);
+      const interrupted = row.stage === 'interrupted';
+      rec.event('resume.failed', { reason: (e as Error).message });
+      const open = deps.store?.listDecisions({ runId, status: 'open' }) ?? [];
+      if (!open.some((d) => d.kind === (interrupted ? 'interrupted' : 'blocked'))) {
+        rec.openDecision(
+          interrupted ? 'interrupted' : 'blocked',
+          interrupted ? 'Run interrupted' : 'Run blocked',
+          `${row.title} could not be resumed: ${(e as Error).message}`,
+          null,
+          RESUME_OPTIONS,
+        );
+      }
+      return;
+    }
     const st = await loadRunState(runDir);
     if (!restDecisionFor(st.stage)) return;
     const rec = new RunRecorder(deps.createLog(runDir), deps.store);

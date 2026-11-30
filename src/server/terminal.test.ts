@@ -416,6 +416,17 @@ describe('terminal websocket: tickets', () => {
   });
 });
 
+describe('terminal websocket: shutdown', () => {
+  it('takes no new terminals once closeAll has run', async () => {
+    seedRun();
+    await start();
+    term.closeAll();
+    const c = connect();
+    expect((await c.closed).opened).toBe(false);
+    expect(ptys).toEqual([]);
+  });
+});
+
 describe('terminal websocket: which runs have a terminal', () => {
   beforeEach(async () => {
     await start();
