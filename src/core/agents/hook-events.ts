@@ -161,6 +161,8 @@ export interface WaitForTurnEndOptions {
 const BLOCKED_MS = 3000;
 /** The Notification type Claude Code sends when it continues after a usage limit reset. */
 export const QUOTA_RESUMED = 'quota_auto_resume_fired';
+/** The most a turn's deadline may be extended for usage-limit pauses, in total. */
+export const MAX_QUOTA_EXTENSION_MS = 6 * 60 * 60 * 1000;
 
 /**
  * Resolves with the first turn-ending condition. Only events the watcher emits while this
@@ -190,6 +192,8 @@ export function waitForTurnEnd(opts: WaitForTurnEndOptions): Promise<TurnOutcome
     /** When the last hook line came in; a usage-limit pause is measured from here. */
     let lastEventAt = Date.now();
     let deadline = Date.now() + opts.timeoutMs;
+    /** Total deadline extension granted for usage-limit pauses this turn. */
+    let extended = 0;
 
     const finish = (outcome: TurnOutcome): void => {
       if (done) return;
@@ -212,7 +216,9 @@ export function waitForTurnEnd(opts: WaitForTurnEndOptions): Promise<TurnOutcome
       // one. The quiet stretch before that notification was the wait, so it does not count
       // against the stage deadline.
       if (ev.hook_event_name === 'Notification' && ev.notification_type === QUOTA_RESUMED) {
-        deadline += quietFor;
+        const extra = Math.min(quietFor, Math.max(0, MAX_QUOTA_EXTENSION_MS - extended));
+        extended += extra;
+        deadline += extra;
         clearTimeout(timeout);
         timeout = setTimeout(() => finish({ kind: 'timeout' }), Math.max(0, deadline - Date.now()));
       }

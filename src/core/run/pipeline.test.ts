@@ -6,6 +6,7 @@ import {
   readdirSync,
   readFileSync,
   rmSync,
+  utimesSync,
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -2668,6 +2669,24 @@ describe('planning', () => {
     expect(store.listEvents(out.runId).map((e) => e.type)).toContain('resume.plan_accepted');
   });
 
+  it('resume does not accept a report older than the plan stage', async () => {
+    const store = openStore(':memory:').runs;
+    const h = harness({
+      store,
+      description: DESCRIPTION,
+      turns: [{ outcome: { kind: 'timeout' } }, {}],
+    });
+    const out = await h.run();
+    expect(out.stage).toBe('blocked');
+    const reportFile = join(out.runDir, 'report.json');
+    writeFileSync(reportFile, JSON.stringify(report()));
+    // A leftover from before this stage began.
+    const old = new Date(Date.now() - 24 * 60 * 60 * 1000);
+    utimesSync(reportFile, old, old);
+    await continueRun(out.runId, { kind: 'resume' }, h.deps).catch(() => undefined);
+    expect(store.listEvents(out.runId).map((e) => e.type)).not.toContain('resume.plan_accepted');
+  });
+
   it('resume re-sends the same plan brief when no plan was written', async () => {
     const store = openStore(':memory:').runs;
     const h = harness({
@@ -3517,6 +3536,7 @@ describe('stall detection', () => {
     expect(d.options?.map((o) => o.id)).toEqual(['nudge', 'wait', 'stop']);
     expect(d.attach).toBe('attach-cmd');
     expect(d.body).not.toContain('Attach');
+    expect(d.body).toContain('It was already nudged once.');
     // The turn keeps running in its stage: nothing was moved to awaiting_decision.
     expect(store.getRun(d.runId)?.stage).toBe('implementing');
 
@@ -3603,7 +3623,25 @@ describe('stall detection', () => {
     await vi.waitFor(() => expect(open()).toHaveLength(1));
     const d = open()[0]!;
     expect(d.body).toContain('The agent has been busy with no activity for 20 min.');
+    // Nothing was ever typed, so the item must not claim a nudge happened.
+    expect(d.body).not.toContain('already nudged');
     expect(d.options?.map((o) => o.id)).toEqual(['nudge', 'wait', 'stop']);
+    release();
+    await p;
+  });
+
+  it('resets the busy-skip count on activity', async () => {
+    const { clock, h, release, open, events } = setup({ nudgeBusy: true });
+    const p = h.run();
+    await vi.waitFor(() => expect(h.calls.starts).toHaveLength(1));
+    clock.advance(10 * MIN);
+    await vi.waitFor(() => expect(events('implementer.nudge_skipped')).toHaveLength(1));
+    // Activity ends the run of skips: the next skip is the first again, not the second.
+    h.calls.startInputs[0]!.onActivity?.();
+    clock.advance(10 * MIN);
+    await vi.waitFor(() => expect(events('implementer.nudge_skipped')).toHaveLength(2));
+    await new Promise((r) => setImmediate(r));
+    expect(open()).toHaveLength(0);
     release();
     await p;
   });
