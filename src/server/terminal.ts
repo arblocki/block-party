@@ -165,6 +165,8 @@ export function createTerminal(deps: TerminalDeps): TerminalEndpoint {
     tickets.delete(ticket);
     return entry !== undefined && entry.runId === runId && entry.expires > now();
   };
+  /** Set by `closeAll`: a shutting-down server takes no new terminals. */
+  let closing = false;
   const wss = new WebSocketServer({ noServer: true, maxPayload: 1024 * 1024 });
   const perRunCount = new Map<string, number>();
   let open = 0;
@@ -392,7 +394,8 @@ export function createTerminal(deps: TerminalDeps): TerminalEndpoint {
               runId = undefined;
             }
             const origin = req.headers.origin;
-            const sameOrigin = origin === `http://${host}` || origin === `https://${host}`;
+            const own = host.toLowerCase();
+            const sameOrigin = origin === `http://${own}` || origin === `https://${own}`;
             if (runId !== undefined && takeTicket(ticket, runId) && sameOrigin) {
               env[TICKET_PREAUTH] = path;
             }
@@ -409,6 +412,10 @@ export function createTerminal(deps: TerminalDeps): TerminalEndpoint {
             );
             return;
           }
+          if (closing) {
+            socket.destroy();
+            return;
+          }
           wss.handleUpgrade(req, socket, head, (ws) => connection(ws, runId));
         } catch {
           socket.destroy();
@@ -418,6 +425,7 @@ export function createTerminal(deps: TerminalDeps): TerminalEndpoint {
     },
 
     closeAll() {
+      closing = true;
       for (const close of [...closers]) close();
       // A viewer that does not answer the close handshake must not hold the shutdown.
       for (const client of wss.clients) client.terminate();

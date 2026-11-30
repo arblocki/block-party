@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { openStore, type Store } from '../core/store/index.js';
 import type { RunInput } from '../core/store/runs.js';
+import { loadRunState, saveRunState } from '../core/run/run-state.js';
 import {
   pidAlive,
   reconcileRuns,
@@ -89,6 +90,40 @@ describe('reconcileRuns', () => {
         attach: null,
       }),
     ]);
+  });
+
+  it('brings run.json in line with the interrupted stage', async () => {
+    const runDir = mkdtempSync(join(tmpdir(), 'bp-reconcile-'));
+    await saveRunState(runDir, {
+      id: 'r20260101-aaaaaa',
+      title: 'T',
+      repoPath: '/src/r',
+      owner: 'o',
+      repo: 'r',
+      baseRef: 'main',
+      baseSha: 'base',
+      branch: 'b',
+      worktreePath: '/wt',
+      headSha: null,
+      planPath: '/p',
+      planHash: 'h',
+      planVersion: 1,
+      stage: 'implementing',
+      stageNote: null,
+      implementer: null,
+      planner: null,
+      sessionEnded: false,
+      rounds: { checkFix: 0, reviewFix: 0, ciFix: 0, feedback: 0, checkRuns: 0 },
+      prNumber: null,
+      createdAt: 't',
+      updatedAt: 't',
+    });
+    addRun('r20260101-aaaaaa', { stage: 'implementing', stageNote: null, runDir });
+    await reconcile();
+    expect(await loadRunState(runDir)).toMatchObject({
+      stage: 'interrupted',
+      stageNote: `owner process ${DEAD} is gone`,
+    });
   });
 
   it('attaches the pane command the implementer session recorded', async () => {
