@@ -6,6 +6,7 @@ import {
   HookWatcher,
   isFinalStop,
   isRealSubagentStop,
+  MAX_QUOTA_EXTENSION_MS,
   readHookEvents,
   waitForTurnEnd,
   type HookEvent,
@@ -183,6 +184,49 @@ describe('waitForTurnEnd', () => {
     expect(settled).toBe(false);
     expect(activity).toBe(1);
     await vi.advanceTimersByTimeAsync(3000);
+    expect(await p).toEqual({ kind: 'timeout' });
+  });
+
+  const quota = (session = 's1') =>
+    add({
+      hook_event_name: 'Notification',
+      session_id: session,
+      notification_type: 'quota_auto_resume_fired',
+    });
+
+  it('extends the deadline by exactly the quiet stretch before the notification', async () => {
+    let settled = false;
+    const p = start({ timeoutMs: 5000 }).then((o) => ((settled = true), o));
+    await vi.advanceTimersByTimeAsync(4000);
+    quota();
+    // The watcher polls every 250 ms; the notification is consumed at the 4250 ms tick, so
+    // 4250 ms are given back and the deadline is 5000 + 4250.
+    await vi.advanceTimersByTimeAsync(9249 - 4000);
+    expect(settled).toBe(false);
+    await vi.advanceTimersByTimeAsync(2);
+    expect(await p).toEqual({ kind: 'timeout' });
+  });
+
+  it('caps the total extension per turn at 6 hours', async () => {
+    const HOUR = 3_600_000;
+    let settled = false;
+    const p = start({ timeoutMs: 8 * HOUR, pollMs: 60_000 }).then((o) => ((settled = true), o));
+    await vi.advanceTimersByTimeAsync(7 * HOUR);
+    quota();
+    // 7 h of quiet, but only 6 h may be given back: the deadline is 8 h + 6 h, not 8 h + 7 h.
+    expect(MAX_QUOTA_EXTENSION_MS).toBe(6 * HOUR);
+    await vi.advanceTimersByTimeAsync(7 * HOUR - 120_000);
+    expect(settled).toBe(false);
+    await vi.advanceTimersByTimeAsync(10 * 60_000);
+    expect(await p).toEqual({ kind: 'timeout' });
+    expect(settled).toBe(true);
+  });
+
+  it('ignores a quota notification from another session', async () => {
+    const p = start({ timeoutMs: 5000 });
+    await vi.advanceTimersByTimeAsync(4000);
+    quota('other');
+    await vi.advanceTimersByTimeAsync(2000);
     expect(await p).toEqual({ kind: 'timeout' });
   });
 

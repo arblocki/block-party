@@ -72,6 +72,8 @@ export function startStallGuard(ctx: Ctx, target?: NudgeTarget): StallGuard | un
   let busySkips = 0;
   /** The open stall is about an agent that is busy but silent. */
   let busyStall = false;
+  /** A nudge was actually typed for the stall now being raised. */
+  let nudgeTyped = false;
   let cancelPoll: (() => void) | undefined;
   let ended = false;
   let rejectStopped: (e: Error) => void = () => undefined;
@@ -82,6 +84,7 @@ export function startStallGuard(ctx: Ctx, target?: NudgeTarget): StallGuard | un
   const closeDecision = (): void => {
     cancelPoll?.();
     cancelPoll = undefined;
+    busySkips = 0;
     const id = decisionId;
     decisionId = null;
     if (id === null) return;
@@ -112,6 +115,7 @@ export function startStallGuard(ctx: Ctx, target?: NudgeTarget): StallGuard | un
     let typed = false;
     const onMessageSent = (): void => {
       typed = true;
+      nudgeTyped = true;
       busySkips = 0;
       rec.event('implementer.nudged', { reason: info.reason, minutes: info.minutes });
     };
@@ -183,6 +187,7 @@ export function startStallGuard(ctx: Ctx, target?: NudgeTarget): StallGuard | un
     terminalClosed = false;
     const busy = busyStall;
     busyStall = false;
+    const nudged = nudgeTyped;
     const what = closed
       ? "The agent's terminal has closed without finishing its turn."
       : busy
@@ -192,7 +197,7 @@ export function startStallGuard(ctx: Ctx, target?: NudgeTarget): StallGuard | un
           : `The agent has shown no activity for ${info.minutes} min.`;
     const body =
       `${what} Last activity: ${clockTime(info.lastActivityAt)}. ` +
-      (canNudge && !closed ? 'It was already nudged once. ' : '') +
+      (canNudge && !closed && nudged ? 'It was already nudged once. ' : '') +
       'The run is still waiting for it: if it recovers, this item closes by itself.';
     rec.event('implementer.stalled', {
       reason: info.reason,
@@ -229,7 +234,25 @@ export function startStallGuard(ctx: Ctx, target?: NudgeTarget): StallGuard | un
       closeDecision();
     },
   });
-  ctx.stall = watcher;
+  // Any activity ends a run of skipped nudges.
+  ctx.stall = {
+    activity: () => {
+      busySkips = 0;
+      watcher.activity();
+    },
+    agentState: (state, o) => watcher.agentState(state, o),
+    answer: (c) => watcher.answer(c),
+    nudgeSkipped: () => watcher.nudgeSkipped(),
+    stallNow: (i) => watcher.stallNow(i),
+    get nudges() {
+      return watcher.nudges;
+    },
+    get stalled() {
+      return watcher.stalled;
+    },
+    stop: () => watcher.stop(),
+  };
+  const guarded = ctx.stall;
   // A rejection nobody awaits (the turn ended first) must not surface.
   stopped.catch(() => undefined);
 
@@ -239,7 +262,7 @@ export function startStallGuard(ctx: Ctx, target?: NudgeTarget): StallGuard | un
       ended = true;
       watcher.stop();
       closeDecision();
-      if (ctx.stall === watcher) ctx.stall = undefined;
+      if (ctx.stall === guarded) ctx.stall = undefined;
     },
   };
 }
