@@ -36,6 +36,8 @@ async function real(p: string): Promise<string> {
 }
 
 function toState(v: unknown): AgentState {
+  // herdr 0.9.5 `done`: finished its turn, not yet viewed. It is waiting at the prompt.
+  if (v === 'done') return 'idle';
   return v === 'idle' || v === 'working' || v === 'blocked' ? v : 'unknown';
 }
 
