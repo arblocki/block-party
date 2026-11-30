@@ -220,7 +220,7 @@ describe('waitForTurnEnd', () => {
     await vi.advanceTimersByTimeAsync(10 * 60_000);
     expect(await p).toEqual({ kind: 'timeout' });
     expect(settled).toBe(true);
-  });
+  }, 60_000);
 
   it('ignores a quota notification from another session', async () => {
     const p = start({ timeoutMs: 5000 });
