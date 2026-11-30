@@ -166,6 +166,26 @@ describe('waitForTurnEnd', () => {
     expect(await p).toEqual({ kind: 'permission', message: 'Claude needs permission to use Bash' });
   });
 
+  it('does not count the wait for a usage limit against the stage deadline', async () => {
+    let activity = 0;
+    const p = start({ timeoutMs: 5000, onActivity: () => activity++ });
+    let settled = false;
+    void p.then(() => (settled = true));
+    await vi.advanceTimersByTimeAsync(4000);
+    add({
+      hook_event_name: 'Notification',
+      session_id: 's1',
+      notification_type: 'quota_auto_resume_fired',
+      message: 'Usage limit reset - Claude is continuing your task',
+    });
+    // 7 s in: past the 5 s deadline, but the 4 s of quiet before the notification are given back.
+    await vi.advanceTimersByTimeAsync(3000);
+    expect(settled).toBe(false);
+    expect(activity).toBe(1);
+    await vi.advanceTimersByTimeAsync(3000);
+    expect(await p).toEqual({ kind: 'timeout' });
+  });
+
   it('resolves permission when blocked for more than 3 seconds', async () => {
     const p = start({ agentState: () => Promise.resolve('blocked' as const) });
     await vi.advanceTimersByTimeAsync(2500);
