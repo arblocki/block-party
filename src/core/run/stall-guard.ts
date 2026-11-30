@@ -30,6 +30,7 @@ const DEFAULT_POLL_MS = 1000;
 const CLOSED = "the agent's terminal has closed";
 
 const MINUTE = 60_000;
+const BUSY_SKIPS_BEFORE_STALL = 2;
 
 export const nudgeMessage = (reportPath: string): string =>
   `Status check from block-party: if you're finished, write the report at ${reportPath}. ` +
@@ -67,6 +68,10 @@ export function startStallGuard(ctx: Ctx, target?: NudgeTarget): StallGuard | un
   let decisionId: number | null = null;
   /** The open stall is about a terminal that closed: no nudge, and its own wording. */
   let terminalClosed = false;
+  /** Nudges skipped because the agent stayed busy, in a row. */
+  let busySkips = 0;
+  /** The open stall is about an agent that is busy but silent. */
+  let busyStall = false;
   let cancelPoll: (() => void) | undefined;
   let ended = false;
   let rejectStopped: (e: Error) => void = () => undefined;
@@ -93,12 +98,21 @@ export function startStallGuard(ctx: Ctx, target?: NudgeTarget): StallGuard | un
     const skip = (why: string): void => {
       watcher.nudgeSkipped();
       rec.event('implementer.nudge_skipped', { reason: info.reason, why });
+      if (why !== 'busy') return;
+      busySkips += 1;
+      // Another full silence period has passed with the agent still busy: ask the person.
+      if (busySkips >= BUSY_SKIPS_BEFORE_STALL && !ended) {
+        busySkips = 0;
+        busyStall = true;
+        watcher.stallNow(info);
+      }
     };
     if (!session) return skip('no session');
     const message = nudgeMessage(start.reportPath);
     let typed = false;
     const onMessageSent = (): void => {
       typed = true;
+      busySkips = 0;
       rec.event('implementer.nudged', { reason: info.reason, minutes: info.minutes });
     };
     // The turn already being awaited sees the agent's reply; this send only types the message.
@@ -167,16 +181,19 @@ export function startStallGuard(ctx: Ctx, target?: NudgeTarget): StallGuard | un
     const attach = session ? ctx.deps.adapter.describe(session) : attachCommand(ctx);
     const closed = terminalClosed;
     terminalClosed = false;
+    const busy = busyStall;
+    busyStall = false;
     const what = closed
       ? "The agent's terminal has closed without finishing its turn."
-      : info.reason === 'idle'
-        ? `The agent has been idle for ${info.minutes} min without writing its report.`
-        : `The agent has shown no activity for ${info.minutes} min.`;
+      : busy
+        ? `The agent has been busy with no activity for ${Math.max(1, Math.round((clock.now() - info.lastActivityAt) / MINUTE))} min.`
+        : info.reason === 'idle'
+          ? `The agent has been idle for ${info.minutes} min without writing its report.`
+          : `The agent has shown no activity for ${info.minutes} min.`;
     const body =
       `${what} Last activity: ${clockTime(info.lastActivityAt)}. ` +
       (canNudge && !closed ? 'It was already nudged once. ' : '') +
-      'The run is still waiting for it: if it recovers, this item closes by itself.' +
-      (attach ? ` Attach: ${attach}` : '');
+      'The run is still waiting for it: if it recovers, this item closes by itself.';
     rec.event('implementer.stalled', {
       reason: info.reason,
       minutes: info.minutes,

@@ -544,11 +544,17 @@ describe('runPipeline', () => {
   });
 
   it('blocks on uncommitted changes', async () => {
-    const h = harness({ turns: [{ dirty: true }] });
+    const store = openStore(':memory:').runs;
+    const h = harness({ store, turns: [{ dirty: true }] });
     const out = await h.run();
     expect(out.stage).toBe('blocked');
     expect(out.note).toContain('uncommitted');
-    expect(out.note).toContain('attach-cmd');
+    // The attach command is the item's own field, not text in the note or the body.
+    expect(out.note).not.toContain('Attach');
+    expect(out.note).not.toContain('attach-cmd');
+    const [d] = store.listDecisions({ runId: out.runId, status: 'open' });
+    expect(d).toMatchObject({ kind: 'blocked', attach: 'attach-cmd' });
+    expect(d!.body).not.toContain('attach-cmd');
   });
 
   it('blocks when there are no new commits', async () => {
@@ -2639,6 +2645,45 @@ describe('planning', () => {
     expect(h.calls.sendInputs[0]!.role).toBe('plan');
   });
 
+  it('resume accepts a plan the planner finished after the run timed out', async () => {
+    const store = openStore(':memory:').runs;
+    const h = harness({
+      store,
+      description: DESCRIPTION,
+      turns: [{ outcome: { kind: 'timeout' } }],
+    });
+    const out = await h.run();
+    expect(out.stage).toBe('blocked');
+    expect(out.note).toContain('timed out during plan-1');
+    expect(store.listPlans(out.runId)).toHaveLength(0);
+    // The planner got there late: its plan is on disk and so is a fresh report.
+    expect(existsSync(join(out.runDir, 'plans', 'v1.md'))).toBe(true);
+    writeFileSync(join(out.runDir, 'report.json'), JSON.stringify(report()));
+    const next = await continueRun(out.runId, { kind: 'resume' }, h.deps);
+    expect(next.stage).toBe('awaiting_plan_approval');
+    expect(store.listPlans(out.runId).map((p) => p.version)).toEqual([1]);
+    expect(h.calls.starts).toHaveLength(1);
+    expect(h.calls.sends).toHaveLength(0);
+    expect(existsSync(join(out.runDir, 'plans', 'v2.md'))).toBe(false);
+    expect(store.listEvents(out.runId).map((e) => e.type)).toContain('resume.plan_accepted');
+  });
+
+  it('resume re-sends the same plan brief when no plan was written', async () => {
+    const store = openStore(':memory:').runs;
+    const h = harness({
+      store,
+      description: DESCRIPTION,
+      turns: [{ outcome: { kind: 'timeout' }, plan: null }, {}],
+    });
+    const out = await h.run();
+    expect(out.stage).toBe('blocked');
+    const next = await continueRun(out.runId, { kind: 'resume' }, h.deps);
+    expect(next.stage).toBe('awaiting_plan_approval');
+    expect(h.calls.sends).toHaveLength(1);
+    expect(h.calls.sends[0]).toContain('plan-1.md');
+    expect(store.listPlans(out.runId).map((p) => p.version)).toEqual([1]);
+  });
+
   it('blocks with the questions when the planner reports blocked', async () => {
     const h = harness({
       description: DESCRIPTION,
@@ -3470,7 +3515,8 @@ describe('stall detection', () => {
     const d = open()[0]!;
     expect(d.title).toBe('Agent may be stuck');
     expect(d.options?.map((o) => o.id)).toEqual(['nudge', 'wait', 'stop']);
-    expect(d.body).toContain('attach-cmd');
+    expect(d.attach).toBe('attach-cmd');
+    expect(d.body).not.toContain('Attach');
     // The turn keeps running in its stage: nothing was moved to awaiting_decision.
     expect(store.getRun(d.runId)?.stage).toBe('implementing');
 
@@ -3553,9 +3599,11 @@ describe('stall detection', () => {
     // Another try, not a stalled item: the skipped nudge was not used up.
     clock.advance(10 * MIN);
     await vi.waitFor(() => expect(h.calls.sends).toHaveLength(2));
-    expect(open()).toHaveLength(0);
-    clock.advance(10 * MIN);
-    await vi.waitFor(() => expect(h.calls.sends).toHaveLength(3));
+    // The second busy skip in a row: another full silence period passed, so the person is asked.
+    await vi.waitFor(() => expect(open()).toHaveLength(1));
+    const d = open()[0]!;
+    expect(d.body).toContain('The agent has been busy with no activity for 20 min.');
+    expect(d.options?.map((o) => o.id)).toEqual(['nudge', 'wait', 'stop']);
     release();
     await p;
   });
