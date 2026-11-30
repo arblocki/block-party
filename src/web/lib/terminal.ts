@@ -29,10 +29,18 @@ export function liveSession(stage: RunStage, events: readonly RunEvent[]): LiveS
   };
 }
 
-/** The WebSocket address of a run's terminal, on the same host and scheme as the page. */
-export function terminalSocketUrl(runId: string, loc: { protocol: string; host: string }): string {
+/**
+ * The WebSocket address of a run's terminal, on the same host and scheme as the page. A browser
+ * socket cannot send the token header, so it carries a one-time `ticket` instead.
+ */
+export function terminalSocketUrl(
+  runId: string,
+  loc: { protocol: string; host: string },
+  ticket?: string,
+): string {
   const scheme = loc.protocol === 'https:' ? 'wss:' : 'ws:';
-  return `${scheme}//${loc.host}/api/runs/${encodeURIComponent(runId)}/terminal`;
+  const base = `${scheme}//${loc.host}/api/runs/${encodeURIComponent(runId)}/terminal`;
+  return ticket ? `${base}?ticket=${encodeURIComponent(ticket)}` : base;
 }
 
 /** The control message that tells the server the terminal's new size. */

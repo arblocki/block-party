@@ -70,6 +70,14 @@ describe('terminalSocketUrl', () => {
   });
 });
 
+describe('terminalSocketUrl ticket', () => {
+  it('adds the one-time ticket, encoded', () => {
+    expect(terminalSocketUrl('r1', { protocol: 'http:', host: 'h:1' }, 'a-b_c')).toBe(
+      'ws://h:1/api/runs/r1/terminal?ticket=a-b_c',
+    );
+  });
+});
+
 describe('resizeFrame', () => {
   it('is the control message the server validates', () => {
     expect(JSON.parse(resizeFrame(120, 40))).toEqual({ type: 'resize', cols: 120, rows: 40 });
