@@ -943,17 +943,29 @@ with no UI beyond the terminal, logs, and artifacts.
 
 ### Phase 4: Reliability and parallel runs (several weeks)
 
-- [ ] **Prerequisite: first-run experience.** The new-run form starts from "which repo?" (my
+- [x] **Prerequisite: first-run experience.** The new-run form starts from "which repo?" (my
   GitHub repos, with local clones found or made automatically), hides the base branch and
   run mode under Advanced, and the home page explains itself when empty. Plan:
   [`docs/plans/phase-4.md`](plans/phase-4.md).
-- [ ] Thorough crash recovery and reconciliation; safe cancellation at any stage.
-- [ ] Concurrency limits; multiple simultaneous runs across projects.
-- [ ] Stronger permission profiles; optional sandboxed execution.
-- [ ] Embedded terminal in the run view (`xterm.js` + `node-pty`).
-- [ ] Stall detection and auto-nudges.
-- **Exit check:** three independent runs proceed in parallel for an afternoon without
-  corrupting each other or needing me except via the inbox.
+- [x] Thorough crash recovery and reconciliation; safe cancellation at any stage.
+- [x] Concurrency limits; multiple simultaneous runs across projects.
+- [x] Stronger permission profiles; optional sandboxed execution.
+- [x] Embedded terminal in the run view (`xterm.js` + `node-pty`).
+- [x] Stall detection and auto-nudges.
+- [x] **Exit check:** three independent runs proceed in parallel for an afternoon without
+  corrupting each other or needing me except via the inbox. Passed 2026-11-30 in a browser
+  on the real data directory. Three runs started from descriptions in parallel. All three
+  planners hit the Claude usage limit mid-turn and were timed out; Resume from the inbox
+  picked up the plans they had finished after the timeout. After plan approval, all three
+  built, passed local CI and a clean Codex review side by side, each on its own branch and
+  worktree (two edited the same file). The embedded terminal showed a fourth run's own
+  agent, and typing reached it. A `kill -9` of the server mid-build was reconciled on
+  restart (tail of hook events replayed, live pane found), and Resume reattached to the
+  same agent and finished the run. The check found and fixed: herdr's `done` state treated
+  as busy, the terminal WebSocket unable to authenticate, busy agents never flagged as
+  stuck, finished plans redone on resume, shutdown hanging on open browser tabs, and
+  resume failing after a hard kill because `run.json` lagged the DB. The queue was
+  exercised by tests, not live.
 
 ### Phase 5: Verify stage (agentic end-to-end testing)
 
@@ -1006,6 +1018,26 @@ See 5.7. Built driver by driver, in the order I need them:
 ## 12. Decision log
 
 Newest first. Each entry: date, decision, why, and what would make us revisit it.
+
+- **2026-11-30: Phase 4 build decisions.** (1) The new-run form picks a repo, not a
+  "project": GitHub repos merged with clones found under common folders; picking one
+  registers or clones it. (2) `interrupted` and `blocked` runs resume through a `resume`
+  continuation that works out where to re-enter from stage rows, reports and git, never
+  redoes a review already done on the head, reattaches to a live agent pane rather than
+  starting a second one, and asks only when the worktree changed outside an agent turn.
+  (3) Runs over the limit (default 3, 2 per repo, from `~/.config/block-party/config.yaml`)
+  rest in `queued`; runs waiting on me hold no slot. Git operations on a project's main
+  clone are serialized. (4) Implementer permissions: no prefix rules that allow arbitrary
+  execution, check commands allowed exactly, run-directory writes limited to the report,
+  `settings.json`/`agents.json` and rulings regenerated from the DB before every agent
+  process, secrets scrubbed from every agent and check environment. Claude Code's sandbox
+  is opt-in (`policy.sandbox`); without it an agent's commands can read any file my user
+  can. (5) Stall detection is timers plus herdr state: one nudge, then a "may be stuck"
+  inbox item; 30 minutes while herdr says the agent is working. (6) The embedded terminal
+  attaches to the run's own herdr terminal (`herdr terminal attach <id>`, resolved
+  server-side) over a WebSocket authenticated by a 30-second single-use ticket; herdr
+  allows one attached client per terminal. Revisit (4) if the sandbox proves reliable
+  enough to be the default; revisit (6) if herdr gains read-only observers.
 
 - **2026-11-27: Phase 3 build decisions.** (1) Inbox items can carry options and an answer;
   one endpoint answers any of them, atomically, and never for a run that has ended. (2) Short

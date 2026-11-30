@@ -86,6 +86,34 @@ Sequential; each has a brief in `docs/plans/phase-4/`.
    - Run three runs in parallel on small real changes. Kill the server mid-run and resume.
    - Update the ARCHITECTURE checkboxes and decision log.
 
+## Progress (2026-11-30)
+
+All tasks built on the `phase-4` branch by Sonnet subagents, each with a task review (Opus
+for tasks 0–4 and 6, Sonnet for 5) and fix rounds, then a whole-branch Opus review, one fix
+wave, and fixes for what the live exit check found.
+
+| Task | Commits |
+| --- | --- |
+| 0 First-run experience | 43f8d05..ebdeb3e |
+| 1 Resume | 4f9f658..7c85253 |
+| 2 Reconcile and cancel | ef08cdd..5b11133 |
+| 3 Parallel runs and queue | 701a74f..4130090 |
+| 4 Permissions and sandbox | 7ab9d82..fb4af59 |
+| 5 Stall detection | ba8c0c7..8190d82 |
+| 6 Embedded terminal | a672db2..12ad911 |
+| Whole-branch review fixes | 49d5a8b..6c002d0 |
+| 7 Exit check fixes | 0c13c74..e2d053f |
+
+Known gaps, left for later:
+- Claude Code gives no signal when a usage limit is hit, only when it auto-resumes, so a
+  long usage-limit pause can still time a stage out (Resume then picks up the finished work).
+- The sandbox setting names and the `git … --output` deny pattern were checked against the
+  docs, not in a live sandboxed run.
+- The queue was exercised by tests, not live.
+- A failed pane run's agent pane can't be closed from the app.
+- herdr allows one attached client per terminal, so the embedded terminal and your own
+  `herdr` view of the same agent can't both attach.
+
 ## Review focus
 
 1. Two starts, or a start and a resume, racing for the last free slot must not both run, and
@@ -101,21 +129,21 @@ Sequential; each has a brief in `docs/plans/phase-4/`.
 
 ## Acceptance criteria
 
-- [ ] From an empty data directory, the new-run form lists my GitHub repos, marks the ones
+- [x] From an empty data directory, the new-run form lists my GitHub repos, marks the ones
       already on disk, and starts a run on one without my typing a path or a branch name.
       [browser]
-- [ ] An `interrupted` run (server killed mid-implement) resumes from the inbox and finishes.
+- [x] An `interrupted` run (server killed mid-implement) resumes from the inbox and finishes.
       [browser]
-- [ ] Cancel works in every active stage and leaves no running child processes (tests).
-- [ ] With the limit at 2, a third start waits in `queued` and starts when one finishes
-      (tests; browser in the exit check).
-- [ ] The implementer profile has no rule that allows arbitrary execution, and edits to
+- [x] Cancel works in every active stage and leaves no running child processes (tests).
+- [x] With the limit at 2, a third start waits in `queued` and starts when one finishes
+      (tests; browser in the exit check). (Tests only: the live check ran three at once.)
+- [x] The implementer profile has no rule that allows arbitrary execution, and edits to
       `inputs/rulings.json` by an agent have no effect (tests).
-- [ ] A session silent past the stall limit gets one nudge, then an inbox item (tests).
-- [ ] The run view's terminal shows the live implementer pane, and typing reaches it.
+- [x] A session silent past the stall limit gets one nudge, then an inbox item (tests).
+- [x] The run view's terminal shows the live implementer pane, and typing reaches it.
       [browser]
-- [ ] Three runs proceed in parallel without interfering. [browser]
-- [ ] `pnpm typecheck`, `pnpm lint`, `pnpm format:check`, `pnpm test` and `pnpm build` pass.
+- [x] Three runs proceed in parallel without interfering. [browser]
+- [x] `pnpm typecheck`, `pnpm lint`, `pnpm format:check`, `pnpm test` and `pnpm build` pass.
 
 ## Out of scope
 
