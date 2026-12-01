@@ -34,6 +34,7 @@ describe('stageTone', () => {
     implementing: 'active',
     checking: 'active',
     reviewing: 'active',
+    verifying: 'active',
     fixing: 'active',
     publishing: 'active',
     waiting_ci: 'active',

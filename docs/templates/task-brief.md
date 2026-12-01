@@ -68,6 +68,13 @@ GitHub CI failed on a commit that passed local CI, so look for what differs (env
 versions, missing checks). Commit the fix, and leave `findingResolutions` empty.
 <!-- /ci-fix -->
 
+<!-- verify-fix -->
+If the file lists things a tester found not working (a `verify-fix` round), each entry says
+which acceptance criterion failed, what the tester saw and where its evidence is. The tester
+used the running application, so reproduce it that way when you can. Fix the cause in the
+code, not the symptom, commit it, and leave `findingResolutions` empty.
+<!-- /verify-fix -->
+
 Prior rulings by your human are in `{{rulingsPath}}`; don't relitigate them.
 
 ## When you're done

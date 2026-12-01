@@ -9,6 +9,7 @@ export const ACTIVE_STAGES = [
   'implementing',
   'checking',
   'reviewing',
+  'verifying',
   'fixing',
   'publishing',
   'waiting_ci',
@@ -44,11 +45,14 @@ const FORWARD: Record<ActiveStage, readonly RunStage[]> = {
   checking: ['reviewing', 'fixing'],
   fixing: ['checking'],
   // `complete` straight from review is the --no-publish path.
-  reviewing: ['fixing', 'publishing', 'complete', 'awaiting_review'],
+  // `verifying` is the test of the change in a running environment; it is skipped (review
+  // goes straight on) when no verify profile matches.
+  reviewing: ['fixing', 'verifying', 'publishing', 'complete', 'awaiting_review'],
+  verifying: ['fixing', 'publishing', 'complete', 'awaiting_review'],
   publishing: ['waiting_ci', 'complete', 'awaiting_review'],
   waiting_ci: ['fixing', 'complete', 'awaiting_review'],
   // A question the pipeline waits on; the run goes back to whichever stage can resume.
-  awaiting_decision: ['fixing', 'checking', 'reviewing', 'publishing'],
+  awaiting_decision: ['fixing', 'checking', 'reviewing', 'verifying', 'publishing'],
 };
 
 /** Moves out of resting stages. */
@@ -96,6 +100,7 @@ const RESUME_TARGETS: readonly RunStage[] = [
   'implementing',
   'checking',
   'reviewing',
+  'verifying',
   'fixing',
   'publishing',
   'waiting_ci',

@@ -45,7 +45,15 @@ describe('startServer and the queue', () => {
           planPath: '',
           planHash: '',
           implementer: null,
-          rounds: { checkFix: 0, reviewFix: 0, ciFix: 0, feedback: 0, checkRuns: 0 },
+          rounds: {
+            checkFix: 0,
+            reviewFix: 0,
+            ciFix: 0,
+            feedback: 0,
+            checkRuns: 0,
+            verifyFix: 0,
+            verifyRuns: 0,
+          },
         },
         { repo: root, baseRef: 'main', description: id, config: loadRunConfig(root) },
       );
@@ -106,7 +114,15 @@ describe('startServer and the queue', () => {
         planPath: '',
         planHash: '',
         implementer: null,
-        rounds: { checkFix: 0, reviewFix: 0, ciFix: 0, feedback: 0, checkRuns: 0 },
+        rounds: {
+          checkFix: 0,
+          reviewFix: 0,
+          ciFix: 0,
+          feedback: 0,
+          checkRuns: 0,
+          verifyFix: 0,
+          verifyRuns: 0,
+        },
       },
       { repo: root, baseRef: 'main', description: 't', config: loadRunConfig(root) },
     );

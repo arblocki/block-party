@@ -15,6 +15,7 @@ import type { Ctx } from './context.js';
 import { throwIfAborted } from './pipeline-helpers.js';
 import { RESUME_CONFLICT_OPTIONS, RESUME_CONFLICT_TITLE, RESUME_OPTIONS } from './rest-decision.js';
 import { parsePlan } from './plan.js';
+import { verifiedProfiles, verifyPlanFor } from './verify-stage.js';
 import { readReport, type Report } from './report.js';
 import {
   feedbackDuties,
@@ -30,13 +31,14 @@ import { writeImplementerFiles } from './agent-files.js';
 
 /** The kinds of stage that are an implementer turn. */
 export type TurnKind =
-  'implement' | 'check-fix' | 'review-fix' | 'ci-fix' | 'feedback' | 'resume-commit';
+  'implement' | 'check-fix' | 'review-fix' | 'ci-fix' | 'verify-fix' | 'feedback' | 'resume-commit';
 
 const TURN_KINDS: readonly StageKind[] = [
   'implement',
   'check-fix',
   'review-fix',
   'ci-fix',
+  'verify-fix',
   'feedback',
   'resume-commit',
 ];
@@ -57,6 +59,8 @@ export type ResumePoint =
     }
   | { kind: 'checks' }
   | { kind: 'review' }
+  /** The review accepted this head, but it was not (fully) tested. */
+  | { kind: 'verify' }
   | { kind: 'publish' }
   | { kind: 'wait_ci' }
   | { kind: 'rest_review' };
@@ -94,6 +98,10 @@ export interface ResumeEvidence {
   /** The run publishes a pull request, and waits for its CI. */
   publish: boolean;
   waitForCi: boolean;
+  /** Verify applies to this head: profiles match its diff and the plan has criteria. */
+  verifyApplies?: boolean;
+  /** The names of the profiles that apply (empty or absent: any one tested profile will do). */
+  verifyProfiles?: string[];
 }
 
 export interface ResumeOptions {
@@ -210,6 +218,15 @@ export function resumePoint(ev: ResumeEvidence, opts: ResumeOptions = {}): Resum
     (reviews.length > 0 && ((ev.acceptedHeads ?? []).includes(head) || pushedBefore));
   if (!reviewed) return { kind: 'review' };
 
+  // Reviewed and accepted, but not yet tested on this head (a head that was pushed was tested
+  // before it went out). Every profile that applies needs a successful test of this head.
+  if (ev.verifyApplies && !pushedBefore) {
+    const done = verifiedProfiles(ev.stages, head);
+    const need = ev.verifyProfiles ?? [];
+    const missing = need.length === 0 ? done.length === 0 : need.some((p) => !done.includes(p));
+    if (missing) return { kind: 'verify' };
+  }
+
   if (!ev.publish) return { kind: 'rest_review' };
   const pushed =
     onHead('publish', 'headSha').some((s) => s.state === 'succeeded') &&
@@ -231,7 +248,12 @@ export function fixBaseOf(stages: StageEvidence[]): Ctx['fixBase'] {
   const before = at < 0 ? [] : stages.slice(0, at);
   const top = (kind: StageKind) =>
     Math.max(0, ...before.filter((s) => s.kind === kind).map((s) => s.round));
-  return { checkFix: top('check-fix'), reviewFix: top('review-fix'), ciFix: top('ci-fix') };
+  return {
+    checkFix: top('check-fix'),
+    reviewFix: top('review-fix'),
+    ciFix: top('ci-fix'),
+    verifyFix: top('verify-fix'),
+  };
 }
 
 /** What `resumeRun` needs from the pipeline (passed in, so this file does not import it). */
@@ -265,7 +287,11 @@ export interface ResumeSteps {
     },
   ): Promise<T>;
   turnEnded<T>(ctx: Ctx, makeTurn: (signal: AbortSignal) => Promise<T>): Promise<T>;
-  verifyLoop(ctx: Ctx, opts?: { skipChecks?: boolean }): Promise<void>;
+  reviewLoop(ctx: Ctx, opts?: { skipChecks?: boolean }): Promise<void>;
+  /** The review loop, then testing the head (and fixing what fails, reviewed again). */
+  reviewAndVerify(ctx: Ctx, opts?: { skipChecks?: boolean }): Promise<void>;
+  /** Testing the head, and fixing what fails. */
+  verifyStage(ctx: Ctx): Promise<void>;
   finishRun(ctx: Ctx): Promise<void>;
   publishAndWait(ctx: Ctx, opts?: { startAtCi?: boolean }): Promise<void>;
   restForReview(ctx: Ctx, note: string | null): Promise<void>;
@@ -402,6 +428,19 @@ async function gather(ctx: Ctx): Promise<ResumeEvidence> {
   } catch {
     // Without the events the stage rows decide.
   }
+  let verifyApplies = false;
+  let verifyProfiles: string[] = [];
+  if (head !== null) {
+    try {
+      const { plan } = await verifyPlanFor(ctx, head);
+      if (plan.applies) {
+        verifyApplies = true;
+        verifyProfiles = plan.profiles.map((p) => p.name);
+      }
+    } catch {
+      // Without the diff, verify is not asked of the resume.
+    }
+  }
   return {
     stage: st.stage,
     worktreePath: st.worktreePath,
@@ -418,6 +457,8 @@ async function gather(ctx: Ctx): Promise<ResumeEvidence> {
     ...(prHead !== undefined ? { prHead } : {}),
     publish: ctx.input.config.publish,
     waitForCi: ctx.input.config.waitForCi,
+    verifyApplies,
+    verifyProfiles,
   };
 }
 
@@ -432,6 +473,8 @@ function targetStage(point: ResumePoint, st: Ctx['st']): RunStage {
       return 'checking';
     case 'review':
       return 'reviewing';
+    case 'verify':
+      return 'verifying';
     case 'publish':
       return 'publishing';
     case 'wait_ci':
@@ -515,6 +558,8 @@ function noteFor(point: ResumePoint): string {
       return 'Resumed: local CI';
     case 'review':
       return 'Resumed: review';
+    case 'verify':
+      return 'Resumed: testing the change';
     case 'publish':
       return 'Resumed: publishing';
     case 'wait_ci':
@@ -579,15 +624,19 @@ export async function resumeRun(
       return;
     case 'turn':
       await resumeTurn(ctx, point, steps, from === 'blocked' ? stageNote : null);
-      await steps.verifyLoop(ctx);
+      await steps.reviewAndVerify(ctx);
       await steps.finishRun(ctx);
       return;
     case 'checks':
-      await steps.verifyLoop(ctx);
+      await steps.reviewAndVerify(ctx);
       await steps.finishRun(ctx);
       return;
     case 'review':
-      await steps.verifyLoop(ctx, { skipChecks: true });
+      await steps.reviewAndVerify(ctx, { skipChecks: true });
+      await steps.finishRun(ctx);
+      return;
+    case 'verify':
+      await steps.verifyStage(ctx);
       await steps.finishRun(ctx);
       return;
     case 'publish':

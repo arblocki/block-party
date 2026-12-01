@@ -32,6 +32,8 @@ import type { Report } from './report.js';
 import type { RunStage } from './machine.js';
 import type { PriorFinding } from '../reviewer/prompt.js';
 import { openStore } from '../store/index.js';
+import { EnvironmentError } from '../verify/environment.js';
+import { QaError } from '../verify/qa-agent.js';
 import type { DecisionKind, RunStore } from '../store/runs.js';
 
 /** Lets a test declare one otherwise-legal move illegal, to force setStage to reject it. */
@@ -165,12 +167,19 @@ interface Opts {
   terminalClosed?: boolean;
   /** What a resume's `reattach` finds: an agent still working in its pane, or nothing. */
   reattach?: 'working' | 'none';
+  /** The project's `verify:` section (written to the repo's `.block-party.yaml`). */
+  verifySection?: unknown;
+  /** How verify tests the change (fake environments and QA agents). */
+  verify?: PipelineDeps['verify'];
 }
 
 function harness(o: Opts) {
   const root = mkdtempSync(join(tmpdir(), 'bp-pipeline-'));
   const planFile = join(root, 'plan.md');
   writeFileSync(planFile, PLAN);
+  if (o.verifySection !== undefined) {
+    writeFileSync(join(root, '.block-party.yaml'), JSON.stringify({ verify: o.verifySection }));
+  }
   const echoed: string[] = [];
   const git = { head: 'a'.repeat(40), n: 0, dirty: false };
   const calls = {
@@ -415,6 +424,7 @@ function harness(o: Opts) {
     hookArgv: ['node', 'hook'],
     sandboxWritableDirs: () => ['/home/u/.local/share/pnpm/store'],
     ...(o.store ? { store: o.store } : {}),
+    ...(o.verify ? { verify: o.verify } : {}),
     ...(o.stallClock ? { stallClock: o.stallClock } : {}),
     paths: {
       runDir: (id) => join(root, 'runs', id),
@@ -2145,6 +2155,8 @@ describe('final review and continuations', () => {
       ciFix: 0,
       feedback: 1,
       checkRuns: 4,
+      verifyFix: 0,
+      verifyRuns: 0,
     });
   });
 
@@ -3422,7 +3434,15 @@ describe('run slots and the project lock', () => {
         planPath: '',
         planHash: '',
         implementer: null,
-        rounds: { checkFix: 0, reviewFix: 0, ciFix: 0, feedback: 0, checkRuns: 0 },
+        rounds: {
+          checkFix: 0,
+          reviewFix: 0,
+          ciFix: 0,
+          feedback: 0,
+          checkRuns: 0,
+          verifyFix: 0,
+          verifyRuns: 0,
+        },
       },
       { entry: 'x' },
     );
@@ -3716,5 +3736,509 @@ describe('stall detection', () => {
     expect(open()[0]!.options?.map((o) => o.id)).toEqual(['wait', 'stop']);
     release();
     await p;
+  });
+});
+
+describe('verify stage', () => {
+  const webProfile = (over: Record<string, unknown> = {}) => ({
+    name: 'web',
+    when: ['a.ts'],
+    drivers: ['shell'],
+    commands: { ok: 'true' },
+    ...over,
+  });
+  const apiProfile = webProfile({ name: 'api' });
+  type Decide = (call: number, profile: string) => 'pass' | 'fail' | 'unverified';
+
+  /** Fake environments and QA agent: `decide` gives each criterion's result per call. */
+  function fakeVerify(decide: Decide = () => 'pass', opts: { hangQa?: boolean } = {}) {
+    const log = {
+      started: [] as string[],
+      stopped: [] as string[],
+      qaCalls: [] as { profile: string; head: string; criteria: string[]; dir: string }[],
+    };
+    const verify: NonNullable<PipelineDeps['verify']> = {
+      drivers: {},
+      startEnvironment: async (o) => {
+        log.started.push(o.profile.name);
+        mkdirSync(o.dir, { recursive: true });
+        return {
+          profile: o.profile,
+          vars: {},
+          url: 'http://127.0.0.1:1',
+          logPath: join(o.dir, 'env.log'),
+          exited: new Promise(() => undefined),
+          stop: async () => {
+            log.stopped.push(o.profile.name);
+          },
+        };
+      },
+      runQaAgent: async (o) => {
+        const call = log.qaCalls.length;
+        log.qaCalls.push({
+          profile: o.profile.name,
+          head: o.headSha,
+          criteria: o.criteria,
+          dir: o.dir,
+        });
+        if (opts.hangQa) await new Promise(() => undefined);
+        return {
+          results: o.criteria.map((criterion) => {
+            const result = decide(call, o.profile.name);
+            return {
+              criterion,
+              result,
+              evidence: [],
+              note: result === 'fail' ? 'The page stayed blank' : null,
+            };
+          }),
+          summary: 'tested',
+          problems: [],
+          reportPath: join(o.dir, 'verify.json'),
+        };
+      },
+    };
+    return { verify, log };
+  }
+
+  const stageEvents = (store: RunStore, id: string) =>
+    store
+      .listEvents(id)
+      .filter((e) => e.type === 'stage')
+      .map((e) => (e.payload as { stage: string }).stage);
+  const eventTypes = (store: RunStore, id: string) => store.listEvents(id).map((e) => e.type);
+
+  it('skips when no profile matches the diff: publishes with no verify stage', async () => {
+    const store = openStore(':memory:').runs;
+    const f = fakeVerify();
+    const h = harness({
+      store,
+      turns: [{}],
+      verifySection: { profiles: [webProfile({ when: ['src/web/**'] })] },
+      verify: f.verify,
+    });
+    const out = await h.run();
+    expect(out.stage).toBe('awaiting_review');
+    expect(h.calls.published).toHaveLength(1);
+    const skipped = store.listEvents(out.runId).find((e) => e.type === 'verify.skipped');
+    expect(skipped?.payload).toMatchObject({ reason: 'no test setup matches this change' });
+    expect(stagesOf(store, out).map((s) => s[0])).not.toContain('verify');
+    expect(stageEvents(store, out.runId)).not.toContain('verifying');
+    expect(f.log.started).toEqual([]);
+    const body = store
+      .listDecisions({ runId: out.runId })
+      .find((d) => d.kind === 'final_review')!.body;
+    expect(body).toContain('Not tested: no test setup matches this change.');
+  });
+
+  it('skips quietly when the project has no verify section', async () => {
+    const store = openStore(':memory:').runs;
+    const h = harness({ store, turns: [{}] });
+    const out = await h.run();
+    expect(out.stage).toBe('awaiting_review');
+    expect(eventTypes(store, out.runId)).toContain('verify.skipped');
+    const body = store
+      .listDecisions({ runId: out.runId })
+      .find((d) => d.kind === 'final_review')!.body;
+    expect(body).not.toContain('tested');
+    expect(body).not.toContain('Tested');
+  });
+
+  it('tests between review and publish, and stores the results with the head', async () => {
+    const store = openStore(':memory:').runs;
+    const f = fakeVerify();
+    const h = harness({
+      store,
+      turns: [{}],
+      verifySection: { profiles: [webProfile()] },
+      verify: f.verify,
+    });
+    const out = await h.run();
+    expect(out.stage).toBe('awaiting_review');
+    const stages = stageEvents(store, out.runId);
+    const at = stages.indexOf('verifying');
+    expect(stages[at - 1]).toBe('reviewing');
+    expect(stages[at + 1]).toBe('publishing');
+    expect(stagesOf(store, out).map((s) => [s[0], s[2]])).toEqual([
+      ['implement', 'succeeded'],
+      ['checks', 'succeeded'],
+      ['review', 'succeeded'],
+      ['verify', 'succeeded'],
+      ['publish', 'succeeded'],
+      ['wait-ci', 'succeeded'],
+    ]);
+    const rows = store.listVerifyResults(out.runId);
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({
+      verifiedSha: h.git.head,
+      profile: 'web',
+      criterion: 'Widgets render',
+      result: 'pass',
+    });
+    const verifyStage = store.listStages(out.runId).find((s) => s.kind === 'verify')!;
+    expect(rows[0]!.stageId).toBe(verifyStage.id);
+    expect(verifyStage.input).toEqual({ headSha: h.git.head, profile: 'web' });
+    expect(f.log.qaCalls[0]).toMatchObject({ profile: 'web', head: h.git.head });
+    expect(f.log.qaCalls[0]!.dir).toBe(join(out.runDir, 'verify', 'round-1', 'web'));
+    expect(f.log.stopped).toEqual(['web']);
+    expect(eventTypes(store, out.runId)).toContain('verify.result');
+    const body = store
+      .listDecisions({ runId: out.runId })
+      .find((d) => d.kind === 'final_review')!.body;
+    expect(body).toContain('Tested: 1 work.');
+  });
+
+  it('sends a failure back as an e2e finding, fixes, reviews, and tests the new head', async () => {
+    const store = openStore(':memory:').runs;
+    const f = fakeVerify((call) => (call === 0 ? 'fail' : 'pass'));
+    const h = harness({
+      store,
+      turns: [{}, { report: report({ summary: 'Fixed the blank page' }) }],
+      reviews: [review([]), review([])],
+      verifySection: { profiles: [webProfile()] },
+      verify: f.verify,
+    });
+    const out = await h.run();
+    expect(out.stage).toBe('awaiting_review');
+    const findings = store.listFindings(out.runId).filter((x) => x.category === 'e2e');
+    expect(findings).toHaveLength(1);
+    expect(findings[0]).toMatchObject({
+      severity: 'P1',
+      category: 'e2e',
+      title: "Doesn't work: Widgets render",
+      triage: 'auto_fix',
+    });
+    expect(findings[0]!.body).toContain('The page stayed blank');
+    expect(findings[0]!.body).toContain('Profile: web');
+    const file = JSON.parse(
+      readFileSync(join(out.runDir, 'inputs', 'verify-failures-1.json'), 'utf8'),
+    ) as { title: string }[];
+    expect(file.map((x) => x.title)).toEqual(["Doesn't work: Widgets render"]);
+    expect(h.calls.sends[0]).toMatch(/verify-fix-1\.md and follow it\.$/);
+    expect(readFileSync(join(out.runDir, 'briefs', 'verify-fix-1.md'), 'utf8')).toContain(
+      'a tester found not working',
+    );
+    expect(stagesOf(store, out).map((s) => s[0])).toEqual([
+      'implement',
+      'checks',
+      'review',
+      'verify',
+      'verify-fix',
+      'checks',
+      'review',
+      'verify',
+      'publish',
+      'wait-ci',
+    ]);
+    expect(
+      stagesOf(store, out)
+        .filter((s) => s[0] === 'verify')
+        .map((s) => s[2]),
+    ).toEqual(['failed', 'succeeded']);
+    expect(h.calls.checks).toBe(2);
+    expect(h.calls.reviews).toHaveLength(2);
+    // The second test ran against the head the fix produced.
+    expect(f.log.qaCalls[0]!.head).not.toBe(f.log.qaCalls[1]!.head);
+    expect(f.log.qaCalls[1]!.head).toBe(h.git.head);
+    const rows = store.listVerifyResults(out.runId);
+    expect(rows.map((r) => [r.round, r.result, r.verifiedSha === h.git.head])).toEqual([
+      [1, 'fail', false],
+      [2, 'pass', true],
+    ]);
+    expect(state(out).rounds).toMatchObject({ verifyFix: 1, verifyRuns: 2 });
+    // The review's own findings are untouched by the verify finding's round.
+    expect(store.listFindings(out.runId).filter((x) => x.category !== 'e2e')).toEqual([]);
+  });
+
+  it('blocks with the failing criteria once the verify fix rounds are used up', async () => {
+    const store = openStore(':memory:').runs;
+    const f = fakeVerify(() => 'fail');
+    const h = harness({
+      store,
+      turns: [{}, {}, {}],
+      verifySection: { maxVerifyRounds: 1, profiles: [webProfile()] },
+      verify: f.verify,
+    });
+    const out = await h.run();
+    expect(out.stage).toBe('blocked');
+    expect(out.note).toBe('Still failing after 1 fix round(s): Widgets render');
+    expect(h.calls.sends).toHaveLength(1);
+    expect(f.log.qaCalls).toHaveLength(2);
+    expect(h.calls.published).toHaveLength(0);
+    const open = store.listDecisions({ runId: out.runId, status: 'open' });
+    expect(open.map((d) => d.kind)).toEqual(['cap_reached']);
+  });
+
+  it('with no verify fix rounds allowed, blocks on the first failure', async () => {
+    const f = fakeVerify(() => 'fail');
+    const h = harness({
+      turns: [{}],
+      verifySection: { maxVerifyRounds: 0, profiles: [webProfile()] },
+      verify: f.verify,
+    });
+    const out = await h.run();
+    expect(out.stage).toBe('blocked');
+    expect(out.note).toBe('Still failing after 0 fix round(s): Widgets render');
+    expect(h.calls.sends).toHaveLength(0);
+  });
+
+  it('does not send back what could not be checked', async () => {
+    const store = openStore(':memory:').runs;
+    const f = fakeVerify(() => 'unverified');
+    const h = harness({
+      store,
+      turns: [{}],
+      verifySection: { profiles: [webProfile()] },
+      verify: f.verify,
+    });
+    const out = await h.run();
+    expect(out.stage).toBe('awaiting_review');
+    expect(h.calls.sends).toHaveLength(0);
+    const body = store
+      .listDecisions({ runId: out.runId })
+      .find((d) => d.kind === 'final_review')!.body;
+    expect(body).toContain("Tested: 0 work, 1 couldn't be checked.");
+  });
+
+  it('blocks when the environment will not start, naming the log', async () => {
+    const store = openStore(':memory:').runs;
+    const f = fakeVerify();
+    f.verify.startEnvironment = async (o) => {
+      throw new EnvironmentError(
+        'The environment exited before it was ready',
+        '\nError: listen EADDRINUSE\nmore\n',
+        join(o.dir, 'env.log'),
+      );
+    };
+    const h = harness({
+      store,
+      turns: [{}],
+      verifySection: { profiles: [webProfile()] },
+      verify: f.verify,
+    });
+    const out = await h.run();
+    expect(out.stage).toBe('blocked');
+    expect(out.note).toBe(
+      `Couldn't start the web test environment: Error: listen EADDRINUSE… (log: ${join(out.runDir, 'verify', 'round-1', 'web', 'env.log')})`,
+    );
+    expect(stagesOf(store, out).at(-1)).toEqual(['verify', 1, 'blocked']);
+    expect(h.calls.published).toHaveLength(0);
+    expect(store.listVerifyResults(out.runId)).toEqual([]);
+  });
+
+  it('blocks with a plain reason when the tester fails, and still stops the environment', async () => {
+    const store = openStore(':memory:').runs;
+    const f = fakeVerify();
+    f.verify.runQaAgent = async () => {
+      throw new QaError('timeout', 'The tester did not finish within 5 ms.');
+    };
+    const h = harness({
+      store,
+      turns: [{}],
+      verifySection: { profiles: [webProfile()] },
+      verify: f.verify,
+    });
+    const out = await h.run();
+    expect(out.stage).toBe('blocked');
+    expect(out.note).toContain("Couldn't test the web setup: the tester ran out of time.");
+    expect(stagesOf(store, out).at(-1)).toEqual(['verify', 1, 'blocked']);
+    expect(f.log.stopped).toEqual(['web']);
+  });
+
+  it('blocks when a driver the profile needs is missing', async () => {
+    const f = fakeVerify();
+    f.verify.runQaAgent = async () => {
+      throw new QaError('driver_missing', 'Profile "web" needs the "shell" driver.');
+    };
+    const h = harness({
+      turns: [{}],
+      verifySection: { profiles: [webProfile()] },
+      verify: f.verify,
+    });
+    const out = await h.run();
+    expect(out.stage).toBe('blocked');
+    expect(out.note).toContain("a tool it needs isn't available");
+  });
+
+  it('tests each matching profile: two stage rows, both stored', async () => {
+    const store = openStore(':memory:').runs;
+    const f = fakeVerify();
+    const h = harness({
+      store,
+      turns: [{}],
+      verifySection: { profiles: [webProfile(), apiProfile] },
+      verify: f.verify,
+    });
+    const out = await h.run();
+    expect(out.stage).toBe('awaiting_review');
+    const rows = stagesOf(store, out).filter((s) => s[0] === 'verify');
+    expect(rows).toHaveLength(2);
+    expect(
+      store
+        .listStages(out.runId)
+        .filter((s) => s.kind === 'verify')
+        .map((s) => s.input),
+    ).toEqual([
+      { headSha: h.git.head, profile: 'web' },
+      { headSha: h.git.head, profile: 'api' },
+    ]);
+    expect(store.listVerifyResults(out.runId).map((r) => r.profile)).toEqual(['web', 'api']);
+    expect(f.log.started).toEqual(['web', 'api']);
+    // Environments run one after the other and each is stopped.
+    expect(f.log.stopped).toEqual(['web', 'api']);
+  });
+
+  it('cancels while the QA agent runs: the environment is stopped, the run cancelled', async () => {
+    const store = openStore(':memory:').runs;
+    const f = fakeVerify(() => 'pass', { hangQa: true });
+    const h = harness({
+      store,
+      turns: [{}],
+      verifySection: { profiles: [webProfile()] },
+      verify: f.verify,
+    });
+    const ac = new AbortController();
+    const p = h.run(ac.signal);
+    await vi.waitFor(() => expect(f.log.qaCalls).toHaveLength(1));
+    ac.abort();
+    const out = await p;
+    expect(out.stage).toBe('cancelled');
+    expect(f.log.stopped).toEqual(['web']);
+    expect(stagesOf(store, out).at(-1)).toEqual(['verify', 1, 'cancelled']);
+    expect(store.listStages(out.runId).filter((s) => s.state === 'running')).toEqual([]);
+    expect(h.calls.published).toHaveLength(0);
+  });
+
+  it('fails the run at preflight when the verify section is invalid', async () => {
+    const h = harness({ turns: [{}], verifySection: { profiles: [{ name: 'Bad Name' }] } });
+    await expect(h.run()).rejects.toThrow(/Invalid verify: config/);
+    expect(h.calls.worktrees).toBe(0);
+  });
+
+  describe('resume', () => {
+    it('picks up at the test after a shutdown, without reviewing or checking again', async () => {
+      const store = openStore(':memory:').runs;
+      const hung = fakeVerify(() => 'pass', { hangQa: true });
+      const ac = new AbortController();
+      const h = harness({
+        store,
+        turns: [{}],
+        verifySection: { profiles: [webProfile()] },
+        verify: hung.verify,
+      });
+      const p = h.run(ac.signal);
+      await vi.waitFor(() => expect(hung.log.qaCalls).toHaveLength(1));
+      ac.abort(new ShutdownError());
+      const out = await p;
+      expect(out.stage).toBe('interrupted');
+      expect(hung.log.stopped).toEqual(['web']);
+      const good = fakeVerify();
+      h.deps.verify = good.verify;
+      const next = await continueRun(out.runId, { kind: 'resume' }, h.deps);
+      expect(next.stage).toBe('awaiting_review');
+      expect(h.calls.checks).toBe(1);
+      expect(h.calls.reviews).toHaveLength(1);
+      expect(good.log.qaCalls).toHaveLength(1);
+      expect(h.calls.published).toHaveLength(1);
+      expect(store.listVerifyResults(out.runId)).toHaveLength(1);
+      expect(
+        stagesOf(store, out)
+          .filter((s) => s[0] === 'verify')
+          .map((s) => s[2]),
+      ).toEqual(['cancelled', 'succeeded']);
+    });
+
+    it('does not test again a profile that already passed on the head', async () => {
+      const store = openStore(':memory:').runs;
+      let calls = 0;
+      const f = fakeVerify();
+      const real = f.verify.runQaAgent!;
+      const ac = new AbortController();
+      f.verify.runQaAgent = async (o) => {
+        // The second profile is where the shutdown strikes.
+        if (++calls === 2) {
+          ac.abort(new ShutdownError());
+          await new Promise(() => undefined);
+        }
+        return real(o);
+      };
+      const h = harness({
+        store,
+        turns: [{}],
+        verifySection: { profiles: [webProfile(), apiProfile] },
+        verify: f.verify,
+      });
+      const out = await h.run(ac.signal);
+      expect(out.stage).toBe('interrupted');
+      f.verify.runQaAgent = real;
+      const next = await continueRun(out.runId, { kind: 'resume' }, h.deps);
+      expect(next.stage).toBe('awaiting_review');
+      expect(f.log.qaCalls.map((c) => c.profile)).toEqual(['web', 'api']);
+      expect(f.log.started).toEqual(['web', 'api', 'api']);
+    });
+  });
+
+  it('tests the fix of a GitHub CI failure before pushing it again', async () => {
+    const store = openStore(':memory:').runs;
+    const f = fakeVerify();
+    const h = harness({
+      store,
+      turns: [{}, {}],
+      ciSeq: [
+        {
+          state: 'failure',
+          checks: [{ name: 'lint', status: 'completed', conclusion: 'failure', url: 'u' }],
+        },
+        { state: 'success' },
+      ],
+      reviews: [review([]), review([])],
+      verifySection: { profiles: [webProfile()] },
+      verify: f.verify,
+    });
+    const out = await h.run();
+    expect(out.stage).toBe('awaiting_review');
+    expect(stagesOf(store, out).map((s) => s[0])).toEqual([
+      'implement',
+      'checks',
+      'review',
+      'verify',
+      'publish',
+      'wait-ci',
+      'ci-fix',
+      'checks',
+      'review',
+      'verify',
+      'publish',
+      'wait-ci',
+    ]);
+    expect(f.log.qaCalls.map((c) => c.head)).toEqual([f.log.qaCalls[0]!.head, h.git.head]);
+    expect(f.log.qaCalls[0]!.head).not.toBe(h.git.head);
+  });
+
+  it('tests the result of a send-back before pushing it again', async () => {
+    const store = openStore(':memory:').runs;
+    const f = fakeVerify();
+    const h = harness({
+      store,
+      turns: [{}, { report: report({ feedbackOutcome: 'changed' } as Partial<Report>) }],
+      reviews: [review([]), review([])],
+      verifySection: { profiles: [webProfile()] },
+      verify: f.verify,
+    });
+    const out = await h.run();
+    expect(f.log.qaCalls).toHaveLength(1);
+    const next = await continueRun(out.runId, { kind: 'feedback', text: 'Please tweak' }, h.deps);
+    expect(next.stage).toBe('awaiting_review');
+    expect(f.log.qaCalls).toHaveLength(2);
+    expect(f.log.qaCalls[1]!.head).toBe(h.git.head);
+    expect(
+      stagesOf(store, out)
+        .map((s) => s[0])
+        .slice(-6),
+    ).toEqual(['feedback', 'checks', 'review', 'verify', 'publish', 'wait-ci']);
+    const body = store
+      .listDecisions({ runId: out.runId, status: 'open' })
+      .find((d) => d.kind === 'final_review')!.body;
+    expect(body).toContain('Tested: 1 work.');
   });
 });

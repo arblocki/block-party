@@ -1,4 +1,4 @@
-import { readFileSync, statSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { hostname as osHostname } from 'node:os';
 import { join } from 'node:path';
 import { isFinalStop, readHookEvents } from '../core/agents/hook-events.js';
@@ -6,6 +6,7 @@ import { RunConfigSchema } from '../core/run/config.js';
 import { reopenRestDecision, RESUME_OPTIONS } from '../core/run/rest-decision.js';
 import { interruptedBody } from '../core/run/pipeline-helpers.js';
 import { loadRunState, saveRunState } from '../core/run/run-state.js';
+import { killStaleEnvironment } from '../core/verify/environment.js';
 import type { RunRow, RunStore } from '../core/store/runs.js';
 import type { AgentState, TerminalHost } from '../core/terminal/types.js';
 
@@ -17,6 +18,33 @@ export interface ReconcileOptions {
   terminal?: Pick<TerminalHost, 'list' | 'agentState'>;
   hostname?: string;
   now?: () => Date;
+  /** Kills the process group recorded in a verify environment's directory (default: the real one). */
+  killStale?: (dir: string) => Promise<boolean>;
+}
+
+/** The verify environment directories (`verify/round-N/<profile>/`) that still have an `env.pid`. */
+function staleEnvironmentDirs(runDir: string): string[] {
+  const out: string[] = [];
+  const root = join(runDir, 'verify');
+  let rounds: string[];
+  try {
+    rounds = readdirSync(root).filter((n) => /^round-\d+$/.test(n));
+  } catch {
+    return out;
+  }
+  for (const round of rounds) {
+    let profiles: string[];
+    try {
+      profiles = readdirSync(join(root, round));
+    } catch {
+      continue;
+    }
+    for (const p of profiles) {
+      const dir = join(root, round, p);
+      if (existsSync(join(dir, 'env.pid'))) out.push(dir);
+    }
+  }
+  return out;
 }
 
 /** `process.kill(pid, 0)` probes without signalling; only ESRCH means the process is gone. */
@@ -206,6 +234,25 @@ export async function reconcileRuns(opts: ReconcileOptions): Promise<string[]> {
       );
     }
     runs.closeOpenQuestions(run.id);
+    // A test environment the dead server started may still be running (its own process group):
+    // nothing owns it any more, so it is stopped. Only for runs handled here, never a live one.
+    for (const dir of staleEnvironmentDirs(run.runDir)) {
+      try {
+        const killed = await (opts.killStale ?? killStaleEnvironment)(dir);
+        if (killed) {
+          runs.appendEvent({
+            runId: run.id,
+            ts: now().toISOString(),
+            type: 'verify.environment_killed',
+            payload: { dir },
+          });
+        }
+      } catch (e) {
+        console.error(
+          `Could not stop the test environment in ${dir}: ${e instanceof Error ? e.message : String(e)}`,
+        );
+      }
+    }
     runs.appendEvent({
       runId: run.id,
       ts: now().toISOString(),

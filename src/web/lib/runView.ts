@@ -34,7 +34,7 @@ const STRIP: { key: StripItem['key']; label: string; kinds: StageKind[] }[] = [
   {
     key: 'fix',
     label: 'Fix',
-    kinds: ['check-fix', 'review-fix', 'ci-fix', 'feedback', 'resume-commit'],
+    kinds: ['check-fix', 'review-fix', 'ci-fix', 'verify-fix', 'feedback', 'resume-commit'],
   },
   { key: 'publish', label: 'Open PR', kinds: ['publish'] },
   { key: 'ci', label: 'GitHub CI', kinds: ['wait-ci'] },
