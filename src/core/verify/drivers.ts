@@ -1,5 +1,6 @@
 import type { EnvironmentHandle } from './environment.js';
 import type { VerifyProfile } from './config.js';
+import { browserDriver } from './drivers/browser.js';
 
 export type DriverName = 'browser' | 'mcp-client' | 'sql' | 'shell';
 
@@ -24,13 +25,18 @@ export interface Driver {
   allowedTools(ctx: DriverContext): string[];
   /** One paragraph for the prompt: what the tools are for and when to prefer them. */
   promptHint(ctx: DriverContext): string;
+  /**
+   * Checked before the environment starts: a plain message when the driver cannot work here
+   * (a missing browser), or null when it can.
+   */
+  preflight?(): Promise<string | null>;
 }
 
 export type DriverRegistry = Partial<Record<DriverName, Driver>>;
 
 /** The drivers block-party ships; later tasks add them. */
 export function defaultDrivers(): DriverRegistry {
-  return {};
+  return { browser: browserDriver() };
 }
 
 /** The MCP server name of a driver: `mcp-client` becomes `mcp_client` (rules read `mcp__mcp_client__*`). */

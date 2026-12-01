@@ -1501,6 +1501,11 @@ async function testProfile(
     { headSha: head, profile: profile.name },
     async () => {
       try {
+        // A missing tool is found before the environment is started and paid for.
+        for (const name of profile.drivers) {
+          const problem = await v?.drivers[name]?.preflight?.();
+          if (problem) throw new Halt('blocked', problem);
+        }
         const out = await withEnvironment(
           start,
           (env) =>
