@@ -3840,8 +3840,7 @@ describe('verify stage', () => {
     const body = store
       .listDecisions({ runId: out.runId })
       .find((d) => d.kind === 'final_review')!.body;
-    expect(body).not.toContain('tested');
-    expect(body).not.toContain('Tested');
+    expect(body).toContain('Not tested: this project has no automatic testing set up.');
   });
 
   it('tests between review and publish, and stores the results with the head', async () => {
@@ -3907,6 +3906,8 @@ describe('verify stage', () => {
       category: 'e2e',
       title: "Doesn't work: Widgets render",
       triage: 'auto_fix',
+      // The second test passed, so the finding was closed then (not when the fix was sent).
+      status: 'fixed',
     });
     expect(findings[0]!.body).toContain('The page stayed blank');
     expect(findings[0]!.body).toContain('Profile: web');
@@ -3967,6 +3968,53 @@ describe('verify stage', () => {
     expect(h.calls.published).toHaveLength(0);
     const open = store.listDecisions({ runId: out.runId, status: 'open' });
     expect(open.map((d) => d.kind)).toEqual(['cap_reached']);
+    // The criterion failed twice but has one finding, still open.
+    const e2e = store.listFindings(out.runId).filter((x) => x.category === 'e2e');
+    expect(e2e.map((x) => [x.title, x.status])).toEqual([["Doesn't work: Widgets render", 'open']]);
+  });
+
+  it('records the failing criteria as open findings before blocking at the cap', async () => {
+    const store = openStore(':memory:').runs;
+    const f = fakeVerify(() => 'fail');
+    const h = harness({
+      store,
+      turns: [{}],
+      verifySection: { maxVerifyRounds: 0, profiles: [webProfile()] },
+      verify: f.verify,
+    });
+    const out = await h.run();
+    expect(out.stage).toBe('blocked');
+    expect(store.listFindings(out.runId).map((x) => [x.category, x.status, x.round])).toEqual([
+      ['e2e', 'open', 1001],
+    ]);
+  });
+
+  it('keeps a finding open while its criterion still fails after a fix, and closes it later', async () => {
+    const store = openStore(':memory:').runs;
+    const f = fakeVerify((call) => (call < 2 ? 'fail' : 'pass'));
+    const h = harness({
+      store,
+      turns: [{}, {}, {}],
+      reviews: [review([]), review([]), review([])],
+      verifySection: { profiles: [webProfile()] },
+      verify: f.verify,
+    });
+    const seen: string[] = [];
+    const real = f.verify.runQaAgent!;
+    f.verify.runQaAgent = async (o) => {
+      seen.push(
+        store
+          .listFindings(o.runId)
+          .map((x) => x.status)
+          .join(','),
+      );
+      return real(o);
+    };
+    const out = await h.run();
+    expect(out.stage).toBe('awaiting_review');
+    // Sent back (not closed) after pass 1, still open going into pass 2 and 3.
+    expect(seen).toEqual(['', 'open', 'open']);
+    expect(store.listFindings(out.runId).map((x) => x.status)).toEqual(['fixed']);
   });
 
   it('with no verify fix rounds allowed, blocks on the first failure', async () => {
@@ -4006,7 +4054,7 @@ describe('verify stage', () => {
     f.verify.startEnvironment = async (o) => {
       throw new EnvironmentError(
         'The environment exited before it was ready',
-        '\nError: listen EADDRINUSE\nmore\n',
+        'noise\nError: listen EADDRINUSE\n\n',
         join(o.dir, 'env.log'),
       );
     };

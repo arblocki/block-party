@@ -83,6 +83,8 @@ import {
   diffSummary,
   testedLine,
   verifiedProfiles,
+  findingProfile,
+  isVerifyRound,
   verifyFindings,
   verifyPlanFor,
 } from './verify-stage.js';
@@ -110,6 +112,7 @@ import { triageOf } from './triage.js';
 import { ReportObjectSchema, readReport, type Report } from './report.js';
 import { loadRunState, saveRunState, type RunState } from './run-state.js';
 import type { CiCheck } from '../github/types.js';
+import type { Finding } from '../reviewer/findings.js';
 import type { DecisionOption, RunStore, StageKind, StageState } from '../store/runs.js';
 
 /** What a run starts from: a plan file, or a description the planner turns into a plan. */
@@ -1373,6 +1376,16 @@ async function verifyPass(ctx: Ctx): Promise<'done' | 'fixed'> {
       failed.push({ profile: profile.name, results: out.results });
     }
   }
+  const failures = failed.map((f) => ({
+    profile: f.profile,
+    findings: verifyFindings(f.results, f.profile, head, `e2e_${f.profile}`),
+  }));
+  recordVerifyFailures(
+    ctx,
+    VERIFY_ROUND_BASE + round,
+    todo.map((p) => p.name),
+    failures,
+  );
   if (failed.length === 0) return 'done';
 
   const criteria = [
@@ -1390,17 +1403,42 @@ async function verifyPass(ctx: Ctx): Promise<'done' | 'fixed'> {
   }
   const n = ctx.st.rounds.verifyFix + 1;
   await patchState(ctx, { rounds: { ...ctx.st.rounds, verifyFix: n } });
-  const findings = failed.flatMap((f) =>
-    verifyFindings(f.results, f.profile, head, `e2e_${f.profile}`),
+  const file = await writeArtifact(
+    ctx.runDir,
+    `inputs/verify-failures-${n}.json`,
+    failures.flatMap((f) => f.findings),
   );
-  const findingsRound = VERIFY_ROUND_BASE + round;
-  ctx.rec.recordFindings(findingsRound, findings, () => 'auto_fix');
-  const file = await writeArtifact(ctx.runDir, `inputs/verify-failures-${n}.json`, findings);
   await fixTurn(ctx, 'verify-fix', n, file.path, {});
-  for (const f of findings) {
-    ctx.rec.setFindingStatus(findingsRound, f.id, 'fixed', 'Sent back to the implementer');
-  }
   return 'fixed';
+}
+
+/**
+ * Brings the stored e2e findings in line with a pass: an open one whose criterion works now
+ * (in a profile that was tested again) is marked fixed; a criterion still failing keeps its
+ * open finding and gets no second one; new failures are recorded open.
+ */
+function recordVerifyFailures(
+  ctx: Ctx,
+  round: number,
+  tested: string[],
+  failures: { profile: string; findings: Finding[] }[],
+): void {
+  const failing = new Set(
+    failures.flatMap((f) => f.findings.map((x) => `${f.profile}\n${x.title}`)),
+  );
+  const open = ctx.rec.listFindings().filter((r) => isVerifyRound(r.round) && r.status === 'open');
+  const stillOpen = new Set<string>();
+  for (const row of open) {
+    const key = `${findingProfile(row.body) ?? ''}\n${row.title}`;
+    if (failing.has(key)) stillOpen.add(key);
+    else if (tested.includes(findingProfile(row.body) ?? '')) {
+      ctx.rec.setFindingStatus(row.round, row.id, 'fixed', 'Tested again: it works now');
+    }
+  }
+  const fresh = failures.flatMap((f) =>
+    f.findings.filter((x) => !stillOpen.has(`${f.profile}\n${x.title}`)),
+  );
+  if (fresh.length > 0) ctx.rec.recordFindings(round, fresh, () => 'auto_fix');
 }
 
 /** Why a profile could not be tested, in plain words; anything else is not ours to explain. */
@@ -1408,12 +1446,13 @@ function verifyHalt(ctx: Ctx, profile: string, e: unknown): unknown {
   // A cancel or a shutdown stops the work: its own handling explains the end.
   if (ctx.input.signal?.aborted) return e;
   if (e instanceof EnvironmentError) {
-    const first = e.logTail
+    // The error is usually the last thing the environment printed.
+    const last = e.logTail
       .split('\n')
-      .find((l) => l.trim() !== '')
+      .findLast((l) => l.trim() !== '')
       ?.trim()
       .slice(0, 200);
-    const why = first ? `${first}…` : e.message;
+    const why = last ? `${last}…` : e.message;
     return new Halt(
       'blocked',
       `Couldn't start the ${profile} test environment: ${why} (log: ${e.logPath})`,
@@ -1428,22 +1467,6 @@ function verifyHalt(ctx: Ctx, profile: string, e: unknown): unknown {
     return new Halt('blocked', `Couldn't test the ${profile} setup: ${what}. ${e.message}`);
   }
   return e;
-}
-
-/** `withEnvironment`, or the same lifecycle around an injected `startEnvironment` (tests). */
-async function inEnvironment<T>(
-  ctx: Ctx,
-  o: StartEnvironmentOptions,
-  fn: (env: EnvironmentHandle) => Promise<T>,
-): Promise<T> {
-  const start = ctx.deps.verify?.startEnvironment;
-  if (!start) return withEnvironment(o, fn);
-  const env = await start(o);
-  try {
-    return await fn(env);
-  } finally {
-    await env.stop().catch((e: Error) => ctx.rec.event('verify.stop_failed', { error: e.message }));
-  }
 }
 
 /** One profile's environment and QA agent, as one recorded `verify` stage execution. */
@@ -1475,26 +1498,29 @@ async function testProfile(
     { headSha: head, profile: profile.name },
     async () => {
       try {
-        const out = await inEnvironment(ctx, start, (env) =>
-          abortable(
-            qa({
-              adapter: v?.adapter ?? deps.adapter,
-              runId: st.id,
-              profile,
-              env,
-              drivers: v?.drivers ?? {},
-              criteria,
-              diffSummary: summary,
-              planPath: st.planPath === '' ? null : st.planPath,
-              worktree: st.worktreePath,
-              dir,
-              headSha: head,
-              model: ctx.verifyConfig.model,
-              timeoutMs: ctx.verifyConfig.timeoutMs,
-              signal: input.signal,
-            }),
-            input.signal,
-          ),
+        const out = await withEnvironment(
+          start,
+          (env) =>
+            abortable(
+              qa({
+                adapter: v?.adapter ?? deps.adapter,
+                runId: st.id,
+                profile,
+                env,
+                drivers: v?.drivers ?? {},
+                criteria,
+                diffSummary: summary,
+                planPath: st.planPath === '' ? null : st.planPath,
+                worktree: st.worktreePath,
+                dir,
+                headSha: head,
+                model: ctx.verifyConfig.model,
+                timeoutMs: ctx.verifyConfig.timeoutMs,
+                signal: input.signal,
+              }),
+              input.signal,
+            ),
+          v?.startEnvironment,
         );
         ctx.rec.recordVerifyResults(round, head, profile.name, out.results);
         ctx.rec.event('verify.result', {

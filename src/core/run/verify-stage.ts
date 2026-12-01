@@ -15,6 +15,9 @@ import type { Ctx } from './context.js';
  */
 export const VERIFY_ROUND_BASE = 1000;
 
+/** Whether a finding round number belongs to the verify stage (not to a Codex review). */
+export const isVerifyRound = (round: number): boolean => round > VERIFY_ROUND_BASE;
+
 /** The longest finding title (the title line of the UI and the PR table is one line). */
 const MAX_TITLE = 160;
 
@@ -62,6 +65,17 @@ export function countResults(results: readonly Pick<CriterionResult, 'result'>[]
   return n;
 }
 
+/** The finding title for a failed criterion, cut to the title limit. */
+export function failureTitle(criterion: string): string {
+  const title = `Doesn't work: ${criterion}`;
+  return title.length > MAX_TITLE ? `${title.slice(0, MAX_TITLE - 1)}…` : title;
+}
+
+/** The profile a verify finding was raised for (its body's last line). */
+export function findingProfile(body: string): string | undefined {
+  return /\nProfile: (.+)$/.exec(body)?.[1];
+}
+
 /** One `e2e` P1 finding per failed criterion, ready for `recordFindings` and the fix brief. */
 export function verifyFindings(
   results: readonly CriterionResult[],
@@ -71,14 +85,14 @@ export function verifyFindings(
 ): Finding[] {
   const failed = results.filter((r) => r.result === 'fail');
   return failed.map((r, i) => {
-    const title = `Doesn't work: ${r.criterion}`;
+    const title = failureTitle(r.criterion);
     const evidence = r.evidence.length > 0 ? `\nEvidence: ${r.evidence.join(', ')}` : '';
     return {
       id: `${idPrefix}_${i + 1}`,
       reviewedSha: headSha,
       severity: 'P1',
       category: 'e2e',
-      title: title.length > MAX_TITLE ? `${title.slice(0, MAX_TITLE - 1)}…` : title,
+      title,
       body: `${r.note ?? 'The tester saw this not work.'}${evidence}\nProfile: ${profile}`,
       location: null,
       confidence: 'high',
@@ -116,7 +130,7 @@ function latestOnHead(rows: readonly VerifyResultRow[], head: string): VerifyRes
 
 /**
  * The final review's line about testing: what was tested on `head` and how it went, or why
- * nothing was. Null when nothing is worth saying (no verify setup at all).
+ * nothing was. Null when it applied but nothing was stored (no database).
  */
 export function testedLine(
   rows: readonly VerifyResultRow[],
@@ -131,8 +145,10 @@ export function testedLine(
     if (n.unverified > 0) parts.push(`${n.unverified} couldn't be checked`);
     return `Tested: ${parts.join(', ')}.`;
   }
-  if (!plan.applies && plan.configured) {
-    return `Not tested: ${plan.reason}.`;
+  if (!plan.applies) {
+    return plan.configured
+      ? `Not tested: ${plan.reason}.`
+      : 'Not tested: this project has no automatic testing set up.';
   }
   return null;
 }
