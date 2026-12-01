@@ -8,7 +8,19 @@ import { REPO_CONFIG_FILES } from '../risk/repo-config.js';
 const DRIVERS = ['browser', 'mcp-client', 'sql', 'shell'] as const;
 
 const ReadySchema = z.union([
-  z.strictObject({ log: z.string().min(1) }),
+  z.strictObject({
+    log: z
+      .string()
+      .min(1)
+      .refine((r) => {
+        try {
+          new RegExp(r);
+          return true;
+        } catch {
+          return false;
+        }
+      }, 'is not a valid regular expression'),
+  }),
   z.strictObject({ http: z.string().min(1) }),
   z.strictObject({ tcp: z.literal(true) }),
 ]);

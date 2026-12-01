@@ -22,6 +22,12 @@ describe('expandPlaceholders', () => {
     expect(() => expandPlaceholders('{databaseUrl}', { port: '1' })).toThrow('{databaseUrl}');
   });
 
+  it('leaves shell ${NAME} alone, known or not', () => {
+    expect(expandPlaceholders('echo ${PORT} ${DATABASE_URL} {port}', vars)).toBe(
+      'echo ${PORT} ${DATABASE_URL} 4000',
+    );
+  });
+
   it('treats {{ as a literal brace and leaves other braces alone', () => {
     expect(expandPlaceholders('{{port} {port}', vars)).toBe('{port} 4000');
     expect(expandPlaceholders('echo \'{"a":1}\'; { true; }', vars)).toBe(
