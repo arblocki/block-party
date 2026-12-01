@@ -166,7 +166,7 @@ describe('runQaAgent', () => {
   });
 
   it('rejects drivers that allow all of Bash', async () => {
-    for (const rule of ['Bash', 'Bash(*)', 'Bash(* foo)']) {
+    for (const rule of ['Bash', 'Bash(*)', 'Bash(* foo)', 'Bash(a; b)', 'Bash(a && b)']) {
       const d: Driver = { ...fakeDriver, allowedTools: () => [rule] };
       const a = adapter(() => ({ kind: 'report' }));
       await expect(runQaAgent(opts(a, { drivers: { browser: d } }))).rejects.toThrow(/Bash/);

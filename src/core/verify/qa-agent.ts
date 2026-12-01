@@ -10,6 +10,7 @@ import type { ImplementerAdapter, ImplementerSession, TurnOutcome } from '../age
 import type { VerifyProfile } from './config.js';
 import { mcpServerName, type Driver, type DriverContext, type DriverRegistry } from './drivers.js';
 import type { EnvironmentHandle } from './environment.js';
+import { unsafeBashCommand } from './bash-rules.js';
 import { QaError } from './errors.js';
 import { buildQaPrompt } from './prompt.js';
 import { normalizeResults, type CriterionResult } from './results.js';
@@ -108,6 +109,10 @@ export async function runQaAgent(o: RunQaOptions): Promise<QaOutcome> {
     for (const r of d.allowedTools(ctx0)) {
       if (r === 'Bash' || r === 'Bash(*)' || (r.startsWith('Bash(') && r.startsWith('Bash(*'))) {
         throw new Error(`Driver "${d.name}" allows too much of Bash: ${r}`);
+      }
+      if (r.startsWith('Bash(') && r.endsWith(')')) {
+        const bad = unsafeBashCommand(r.slice(5, -1));
+        if (bad) throw new Error(`Driver "${d.name}" rule ${r} ${bad}`);
       }
     }
   }

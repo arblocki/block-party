@@ -1,6 +1,8 @@
 import type { EnvironmentHandle } from './environment.js';
 import type { VerifyProfile } from './config.js';
 import { browserDriver } from './drivers/browser.js';
+import { mcpClientDriver } from './drivers/mcp-client.js';
+import { shellDriver } from './drivers/shell.js';
 
 export type DriverName = 'browser' | 'mcp-client' | 'sql' | 'shell';
 
@@ -38,7 +40,7 @@ export type DriverRegistry = Partial<Record<DriverName, Driver>>;
 
 /** The drivers block-party ships; later tasks add them. */
 export function defaultDrivers(): DriverRegistry {
-  return { browser: browserDriver() };
+  return { browser: browserDriver(), 'mcp-client': mcpClientDriver(), shell: shellDriver() };
 }
 
 /** The MCP server name of a driver: `mcp-client` becomes `mcp_client` (rules read `mcp__mcp_client__*`). */
