@@ -15,5 +15,5 @@
     "sourceMap": true
   },
   "include": ["src/cli", "src/server", "src/core", "src/verify-drivers"],
-  "exclude": ["**/*.test.ts", "**/*.testutil.ts"]
+  "exclude": ["src/verify-drivers/fixtures", "**/*.test.ts", "**/*.testutil.ts"]
 }

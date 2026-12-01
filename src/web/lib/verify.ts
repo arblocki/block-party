@@ -42,9 +42,15 @@ export function countsLine(n: Record<ResultKind, number>): string {
 
 /** The API URL of one evidence file. */
 export function evidenceUrl(runId: string, round: number, profile: string, path: string): string {
-  const q = new URLSearchParams({ round: String(round), profile, path });
+  // A `#L12` suffix points into the file; the file is what is fetched.
+  const q = new URLSearchParams({ round: String(round), profile, path: path.replace(/#.*$/s, '') });
   return `/api/runs/${runId}/verify/evidence?${q}`;
 }
 
 /** The last path segment, for a link's text. */
-export const evidenceName = (path: string): string => path.split('/').at(-1) || path;
+export function evidenceName(path: string): string {
+  const m = /^(.*?)#L(\d+)(?:-L?(\d+))?$/s.exec(path);
+  const file = m ? m[1]! : path;
+  const name = file.split('/').at(-1) || file;
+  return m ? `${name} (line ${m[2]}${m[3] ? `-${m[3]}` : ''})` : name;
+}

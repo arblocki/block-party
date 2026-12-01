@@ -42,6 +42,13 @@ export interface QaOutcome {
   reportPath: string;
 }
 
+/** Commands denied whenever Bash is opened for a driver's exact commands. */
+export const BASH_DENIED = [
+  ...'cat head tail less more grep egrep rg find fd ls file strings od xxd hexdump wc sort uniq cut awk sed base64 cp mv tee env printenv curl wget nc'.split(
+    ' ',
+  ),
+];
+
 /** Claude Code's absolute-path rule form: a leading `//`. */
 const absoluteRule = (p: string) => `//${p.replace(/^\/+/, '')}`;
 
@@ -86,7 +93,16 @@ export function qaPermissions(
     'WebSearch',
   ];
   // Bash is denied outright unless a driver allowed exact Bash rules (a deny would win).
-  if (!driverRules.some((r) => r === 'Bash' || r.startsWith('Bash('))) denied.push('Bash');
+  const bashRules = driverRules.filter((r) => r === 'Bash' || r.startsWith('Bash('));
+  if (bashRules.length === 0) denied.push('Bash');
+  else {
+    // Claude Code runs its built-in read-only commands (cat, ls, grep ...) without an allow
+    // rule, even under dontAsk (checked live: inside the working directory they ran). So the
+    // commands that read, search, copy or reach the network are denied, except one a driver
+    // lists itself. A command with an env prefix (`FOO=1 echo hi`) is refused, not run.
+    const listed = new Set(bashRules.map((r) => r.slice(5, -1).trim().split(/\s+/)[0]));
+    for (const cmd of BASH_DENIED) if (!listed.has(cmd)) denied.push(`Bash(${cmd}:*)`);
+  }
   return { allowedTools, disallowedTools: denied.filter((r) => !allowedTools.includes(r)) };
 }
 

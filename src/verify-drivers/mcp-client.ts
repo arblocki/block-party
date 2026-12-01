@@ -6,20 +6,23 @@
  *   BP_TARGET_COMMAND, BP_TARGET_ARGS (JSON array), BP_TARGET_ENV (JSON object, added to a
  *   scrubbed copy of this process's environment), BP_TARGET_CWD, BP_TRANSCRIPT (JSONL file).
  */
-import { appendFileSync, mkdirSync, writeFileSync } from 'node:fs';
+import { spawn, type ChildProcess } from 'node:child_process';
+import { appendFileSync, existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
-import {
-  StdioClientTransport,
-  getDefaultEnvironment,
-} from '@modelcontextprotocol/sdk/client/stdio.js';
+import { getDefaultEnvironment } from '@modelcontextprotocol/sdk/client/stdio.js';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
+import { ReadBuffer, serializeMessage } from '@modelcontextprotocol/sdk/shared/stdio.js';
+import type { Transport } from '@modelcontextprotocol/sdk/shared/transport.js';
+import type { JSONRPCMessage } from '@modelcontextprotocol/sdk/types.js';
 import { z } from 'zod';
 import { agentEnv } from '../core/agents/env.js';
 
 const MAX_REPLY = 20 * 1024;
 const STDERR_TAIL = 4 * 1024;
+/** Calls to the target may take a while (a slow tool): five minutes. */
+const REQUEST = { timeout: 5 * 60 * 1000 };
 
 type Content = { type: 'text'; text: string };
 interface Reply {
@@ -60,54 +63,158 @@ function targetEnv(): Record<string, string> {
 }
 
 mkdirSync(dirname(transcriptPath), { recursive: true });
-writeFileSync(transcriptPath, '');
-let lines = 0;
+// Appended to, never truncated: a restarted driver keeps the evidence it already wrote.
+let lines = existsSync(transcriptPath)
+  ? readFileSync(transcriptPath, 'utf8').split('\n').filter(Boolean).length
+  : 0;
 /** Appends one entry; returns its 1-based line number. */
 function log(entry: Record<string, unknown>): number {
   appendFileSync(transcriptPath, `${JSON.stringify({ at: new Date().toISOString(), ...entry })}\n`);
   return ++lines;
 }
 
-let client: Client | null = null;
-let stderrTail = '';
+/**
+ * Like the SDK's stdio client transport, but the target runs in its own process group so the
+ * whole tree (a `pnpm` wrapper, its children) can be stopped.
+ */
+class GroupTransport implements Transport {
+  onclose?: () => void;
+  onerror?: (e: Error) => void;
+  onmessage?: (m: JSONRPCMessage) => void;
+  stderrTail = '';
+  private proc: ChildProcess | null = null;
+  private buffer = new ReadBuffer();
 
-async function closeTarget(): Promise<void> {
-  const c = client;
-  client = null;
-  if (c) await c.close().catch(() => {});
+  get pid(): number | undefined {
+    return this.proc?.pid;
+  }
+
+  start(): Promise<void> {
+    return new Promise((resolve, reject) => {
+      const proc = spawn(command, targetArgs, {
+        env: targetEnv(),
+        cwd,
+        stdio: ['pipe', 'pipe', 'pipe'],
+        detached: true,
+        shell: false,
+      });
+      this.proc = proc;
+      proc.on('error', (e) => {
+        reject(e);
+        this.onerror?.(e);
+      });
+      proc.on('spawn', () => resolve());
+      proc.on('close', () => {
+        this.proc = null;
+        this.onclose?.();
+      });
+      proc.stdin?.on('error', (e) => this.onerror?.(e));
+      proc.stdout?.on('data', (d: Buffer) => {
+        this.buffer.append(d);
+        for (;;) {
+          try {
+            const m = this.buffer.readMessage();
+            if (m === null) break;
+            this.onmessage?.(m);
+          } catch (e) {
+            this.onerror?.(e as Error);
+            break;
+          }
+        }
+      });
+      proc.stderr?.on('data', (d: Buffer) => {
+        this.stderrTail = (this.stderrTail + d.toString()).slice(-STDERR_TAIL);
+      });
+    });
+  }
+
+  send(message: JSONRPCMessage): Promise<void> {
+    return new Promise((resolve) => {
+      if (!this.proc?.stdin) throw new Error('Not connected');
+      if (this.proc.stdin.write(serializeMessage(message))) resolve();
+      else this.proc.stdin.once('drain', resolve);
+    });
+  }
+
+  /** Kills the whole group now (no waiting): used on exit. */
+  killNow(signal: NodeJS.Signals = 'SIGTERM'): void {
+    const pid = this.proc?.pid;
+    if (pid === undefined) return;
+    try {
+      process.kill(-pid, signal);
+    } catch {
+      // Already gone.
+    }
+  }
+
+  async close(): Promise<void> {
+    const proc = this.proc;
+    if (!proc) return;
+    const exited = new Promise<void>((r) => proc.once('close', () => r()));
+    proc.stdin?.end();
+    const timer = setTimeout(() => this.killNow('SIGTERM'), 1000);
+    const hard = setTimeout(() => this.killNow('SIGKILL'), 3000);
+    await exited;
+    clearTimeout(timer);
+    clearTimeout(hard);
+    // Anything the target left in its group.
+    this.killNow('SIGKILL');
+  }
 }
 
-async function connect(): Promise<Client> {
-  if (client) return client;
-  stderrTail = '';
-  const transport = new StdioClientTransport({
-    command,
-    args: targetArgs,
-    env: targetEnv(),
-    cwd,
-    stderr: 'pipe',
+let client: Client | null = null;
+let transport: GroupTransport | null = null;
+let pending: Promise<Client> | null = null;
+/** Clients closed on purpose: their `onclose` is not a crash. */
+const closing = new WeakSet<Client>();
+
+async function closeTarget(): Promise<void> {
+  // A connect in flight finishes (or fails) first, so no second target is left running.
+  await pending?.catch(() => {});
+  const c = client;
+  client = null;
+  if (c) {
+    closing.add(c);
+    await c.close().catch(() => {});
+  }
+}
+
+/** One connection at a time: parallel first calls share the pending connect. */
+function connect(): Promise<Client> {
+  if (client) return Promise.resolve(client);
+  pending ??= doConnect().finally(() => {
+    pending = null;
   });
-  transport.stderr?.on('data', (d: Buffer) => {
-    stderrTail = (stderrTail + d.toString()).slice(-STDERR_TAIL);
-  });
+  return pending;
+}
+
+async function doConnect(): Promise<Client> {
+  const t = new GroupTransport();
   const c = new Client({ name: 'block-party-qa', version: '1.0.0' });
   c.onclose = () => {
-    if (client === c) client = null;
+    // Only an established connection that was not closed on purpose is a crash; a failed
+    // connect is reported to the caller instead.
+    const established = client === c;
+    if (established) client = null;
+    if (established && !closing.has(c)) log({ op: 'target_exited', stderrTail: t.stderrTail });
   };
   try {
-    await c.connect(transport);
+    await c.connect(t, REQUEST);
   } catch (e) {
     // Give the stderr pipe a moment to drain before reporting it.
     await new Promise((r) => setTimeout(r, 100));
+    closing.add(c);
     await c.close().catch(() => {});
+    t.killNow('SIGKILL');
     throw new Error(
       `Could not connect to the server under test (${command}): ${
         e instanceof Error ? e.message : String(e)
-      }${stderrTail ? `\nIts stderr:\n${stderrTail}` : ''}`,
+      }${t.stderrTail ? `\nIts stderr:\n${t.stderrTail}` : ''}`,
       { cause: e },
     );
   }
   client = c;
+  transport = t;
   return c;
 }
 
@@ -132,7 +239,12 @@ async function relay(
     const n = log({ op, input, error: message });
     return {
       isError: true,
-      content: [{ type: 'text', text: truncate(`${message}\n[transcript line ${n}]`) }],
+      content: [
+        {
+          type: 'text',
+          text: truncate(`${message}\n[transcript line ${n}: mcp-transcript.jsonl#L${n}]`),
+        },
+      ],
     };
   }
   const n = log({ op, input, result });
@@ -173,7 +285,7 @@ const server = new McpServer({ name: 'mcp-client', version: '1.0.0' });
 const args = z.record(z.string(), z.unknown()).optional();
 
 server.registerTool('list_tools', { description: 'List the tools of the server under test.' }, () =>
-  relay('list_tools', {}, (c) => c.listTools()),
+  relay('list_tools', {}, (c) => c.listTools(undefined, REQUEST)),
 );
 server.registerTool(
   'call_tool',
@@ -186,24 +298,24 @@ server.registerTool(
     relay(
       'call_tool',
       input,
-      (c) => c.callTool({ name: input.name, arguments: input.arguments }),
+      (c) => c.callTool({ name: input.name, arguments: input.arguments }, undefined, REQUEST),
       true,
     ),
 );
 server.registerTool(
   'list_resources',
   { description: 'List the resources of the server under test.' },
-  () => relay('list_resources', {}, (c) => c.listResources()),
+  () => relay('list_resources', {}, (c) => c.listResources(undefined, REQUEST)),
 );
 server.registerTool(
   'read_resource',
   { description: 'Read a resource of the server under test.', inputSchema: { uri: z.string() } },
-  (input) => relay('read_resource', input, (c) => c.readResource({ uri: input.uri })),
+  (input) => relay('read_resource', input, (c) => c.readResource({ uri: input.uri }, REQUEST)),
 );
 server.registerTool(
   'list_prompts',
   { description: 'List the prompts of the server under test.' },
-  () => relay('list_prompts', {}, (c) => c.listPrompts()),
+  () => relay('list_prompts', {}, (c) => c.listPrompts(undefined, REQUEST)),
 );
 server.registerTool(
   'get_prompt',
@@ -213,7 +325,7 @@ server.registerTool(
   },
   (input) =>
     relay('get_prompt', input, (c) =>
-      c.getPrompt({ name: input.name, arguments: input.arguments }),
+      c.getPrompt({ name: input.name, arguments: input.arguments }, REQUEST),
     ),
 );
 server.registerTool(
@@ -229,6 +341,8 @@ server.registerTool(
 );
 
 async function shutdown(): Promise<void> {
+  // Synchronously first: the process may be about to be killed itself.
+  transport?.killNow('SIGTERM');
   await closeTarget();
   process.exit(0);
 }
