@@ -392,21 +392,18 @@ export async function withEnvironment<T>(
   fn: (h: EnvironmentHandle) => Promise<T>,
 ): Promise<T> {
   const h = await startEnvironment(o);
-  let failed = false;
+  let result: T;
   try {
-    return await fn(h);
+    result = await fn(h);
   } catch (err) {
-    failed = true;
+    // keep the callback's error; the stop failure goes to the log
+    await h.stop().catch((e: Error) => {
+      appendFileSync(h.logPath, `\nstop failed: ${e.message}\n`);
+    });
     throw err;
-  } finally {
-    try {
-      await h.stop();
-    } catch (err) {
-      // keep the callback's error; a stop that fails with no other error still surfaces
-      appendFileSync(h.logPath, `\nstop failed: ${(err as Error).message}\n`);
-      if (!failed) throw err;
-    }
   }
+  await h.stop();
+  return result;
 }
 
 /**
