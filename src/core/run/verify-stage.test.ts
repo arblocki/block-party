@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { FindingSchema } from '../reviewer/findings.js';
-import { planVerify, testedLine, verifyFindings } from './verify-stage.js';
+import { planVerify, testedForPr, testedLine, verifyFindings } from './verify-stage.js';
 import { resolveVerifyConfig } from '../verify/config.js';
 
 describe('verifyFindings', () => {
@@ -64,5 +64,48 @@ describe('planVerify and testedLine', () => {
     ).toBe("Tested: 1 work, 1 couldn't be checked.");
     expect(testedLine([row(1, 'fail')], 'h', plan)).toBe("Tested: 0 work, 1 don't work.");
     expect(testedLine([], 'h', plan)).toBeNull();
+  });
+
+  it('gives the PR the latest results on the head, or why nothing was tested', () => {
+    const row = (profile: string, round: number, result: 'pass' | 'fail', sha = 'h') => ({
+      runId: 'r',
+      stageId: 1,
+      round,
+      verifiedSha: sha,
+      profile,
+      position: 0,
+      criterion: 'c',
+      result,
+      evidence: [],
+      note: null,
+    });
+    const plan = planVerify(config, ['src/a.ts'], ['c']);
+    const out = testedForPr(
+      [
+        row('web', 1, 'fail'),
+        row('web', 2, 'pass'),
+        row('api', 2, 'pass'),
+        row('web', 3, 'pass', 'x'),
+      ],
+      'h',
+      plan,
+    );
+    expect(out).toMatchObject({ sha: 'h' });
+    expect(
+      (out as { profiles: { profile: string; results: { result: string }[] }[] }).profiles,
+    ).toEqual([
+      expect.objectContaining({
+        profile: 'web',
+        results: [expect.objectContaining({ result: 'pass' })],
+      }),
+      expect.objectContaining({ profile: 'api' }),
+    ]);
+    expect(testedForPr([], 'h', plan)).toBeUndefined();
+    expect(testedForPr([], 'h', planVerify(config, ['docs/a.md'], ['c']))).toEqual({
+      skipped: 'no test setup matches this change',
+    });
+    expect(testedForPr([], 'h', planVerify(resolveVerifyConfig(undefined), [], ['c']))).toEqual({
+      skipped: 'this project has no automatic testing set up',
+    });
   });
 });

@@ -3829,6 +3829,9 @@ describe('verify stage', () => {
       .listDecisions({ runId: out.runId })
       .find((d) => d.kind === 'final_review')!.body;
     expect(body).toContain('Not tested: no test setup matches this change.');
+    expect(h.calls.published[0]!.body).toContain(
+      '## Tested\n\nNot tested: no test setup matches this change\n',
+    );
   });
 
   it('skips quietly when the project has no verify section', async () => {
@@ -3885,6 +3888,8 @@ describe('verify stage', () => {
       .listDecisions({ runId: out.runId })
       .find((d) => d.kind === 'final_review')!.body;
     expect(body).toContain('Tested: 1 work.');
+    expect(h.calls.published[0]!.body).toContain('## Tested\n\nTested on `');
+    expect(h.calls.published[0]!.body).toContain('✅ Works');
   });
 
   it('sends a failure back as an e2e finding, fixes, reviews, and tests the new head', async () => {

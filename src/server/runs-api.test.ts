@@ -228,6 +228,8 @@ const ENDPOINTS: [string, string][] = [
   ['GET', `/api/runs/${RUN_A}/plan`],
   ['GET', `/api/runs/${RUN_A}/plans`],
   ['GET', `/api/runs/${RUN_A}/findings`],
+  ['GET', `/api/runs/${RUN_A}/verify`],
+  ['GET', `/api/runs/${RUN_A}/verify/evidence?round=1&profile=web&path=a.png`],
   ['GET', `/api/runs/${RUN_A}/stream`],
   ['GET', '/api/stream'],
   ['GET', '/api/inbox'],

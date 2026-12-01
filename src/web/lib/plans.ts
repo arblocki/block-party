@@ -103,6 +103,7 @@ export function stageNoteLabel(
   }
   const note = run.stageNote?.trim();
   if (!note) return null;
+  if (run.stage === 'fixing' && /^verify-fix \d+$/.test(note)) return 'Fixing what testing found';
   // A note that only repeats the stage ("cancelled" on a cancelled run) adds nothing.
   return note.toLowerCase() === stageLabel(run.stage).toLowerCase() ||
     note.toLowerCase() === run.stage.replaceAll('_', ' ')

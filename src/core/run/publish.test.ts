@@ -6,6 +6,7 @@ import {
   publishRun,
   renderPrBody,
   waitForCi,
+  type PrBodyInput,
   type PublishOptions,
   type ReviewRoundInput,
 } from './publish.js';
@@ -503,6 +504,66 @@ describe('renderPrBody', () => {
     expect(md).toContain('## Summary\n\nDid the thing, thanks @​alice\n\n## Fix rounds');
     expect(md).toContain('## Fix rounds\n\n- review-fix 1: Fix round 1. Fixed f1 for @​erin\n');
     expect(md.indexOf('## Fix rounds')).toBeLessThan(md.indexOf('## Acceptance criteria'));
+  });
+
+  describe('Tested section', () => {
+    const withVerify = (verify: PrBodyInput['verify']) =>
+      renderPrBody({
+        plan,
+        report,
+        reports: [{ kind: 'implement', round: 1, report }],
+        checks,
+        reviewRounds: [],
+        runId: 'run-1',
+        verify,
+      });
+
+    it('has none when nothing is known', () => {
+      expect(body([])).not.toContain('## Tested');
+    });
+
+    it('tables each criterion with its result, neutralising mentions', () => {
+      const md = withVerify({
+        sha: SHA,
+        profiles: [
+          {
+            profile: 'web',
+            results: [
+              { criterion: 'Page loads', result: 'pass', note: 'ok' },
+              { criterion: 'Ping @carol | now', result: 'fail', note: 'blank\npage @dave' },
+              { criterion: 'Mail', result: 'unverified', note: null },
+            ],
+          },
+        ],
+      });
+      expect(md).toContain('## Tested\n\nTested on `aaaaaaa`.\n\n| Criterion | Result | Note |');
+      expect(md).toContain('| Page loads | ✅ Works | ok |');
+      expect(md).toContain(
+        "| Ping @\u200bcarol \\| now | ❌ Doesn't work | blank page @\u200bdave |",
+      );
+      expect(md).toContain("| Mail | ⚠️ Couldn't check |  |");
+      expect(md).not.toContain('### web');
+      expect(md).not.toMatch(/!\[|\.png/);
+      expect(md.indexOf('## Tested')).toBeGreaterThan(md.indexOf('## Codex review'));
+    });
+
+    it('heads each table when several test setups ran', () => {
+      const md = withVerify({
+        sha: SHA,
+        profiles: [
+          { profile: 'web', results: [{ criterion: 'a', result: 'pass', note: null }] },
+          { profile: 'api', results: [{ criterion: 'b', result: 'pass', note: null }] },
+        ],
+      });
+      expect(md).toContain('### web');
+      expect(md).toContain('### api');
+    });
+
+    it('says why nothing was tested', () => {
+      expect(withVerify({ skipped: 'no test setup matches this change' })).toContain(
+        '## Tested\n\nNot tested: no test setup matches this change\n',
+      );
+    });
   });
 
   it('has no Fix rounds section with only an implement report', () => {

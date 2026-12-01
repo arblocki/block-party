@@ -8,6 +8,7 @@ import type { CriterionResult } from '../verify/results.js';
 import { selectProfiles, type VerifyConfig, type VerifyProfile } from '../verify/config.js';
 import type { VerifyResultRow } from '../store/runs.js';
 import type { Ctx } from './context.js';
+import type { PrBodyInput } from './publish.js';
 
 /**
  * Findings of a failed verify round are stored under `VERIFY_ROUND_BASE + <verify round>`:
@@ -145,12 +146,35 @@ export function testedLine(
     if (n.unverified > 0) parts.push(`${n.unverified} couldn't be checked`);
     return `Tested: ${parts.join(', ')}.`;
   }
-  if (!plan.applies) {
-    return plan.configured
-      ? `Not tested: ${plan.reason}.`
-      : 'Not tested: this project has no automatic testing set up.';
-  }
+  if (!plan.applies) return `Not tested: ${notTestedReason(plan)}.`;
   return null;
+}
+
+/** Why a head was not tested, in words for a person. */
+function notTestedReason(plan: Extract<VerifyPlan, { applies: false }>): string {
+  return plan.configured ? plan.reason : 'this project has no automatic testing set up';
+}
+
+/**
+ * The PR's "Tested" section input: the latest results on `head`, or why nothing was tested.
+ * Undefined when it applied but nothing was stored (no database).
+ */
+export function testedForPr(
+  rows: readonly VerifyResultRow[],
+  head: string,
+  plan: VerifyPlan,
+): PrBodyInput['verify'] {
+  const tested = latestOnHead(rows, head);
+  if (tested.length > 0) {
+    const profiles: { profile: string; results: VerifyResultRow[] }[] = [];
+    for (const r of tested) {
+      const p = profiles.find((x) => x.profile === r.profile);
+      if (p) p.results.push(r);
+      else profiles.push({ profile: r.profile, results: [r] });
+    }
+    return { sha: head, profiles };
+  }
+  return plan.applies ? undefined : { skipped: notTestedReason(plan) };
 }
 
 /** What verify does with `head`: the plan (or why it is skipped) and the files the diff touches. */

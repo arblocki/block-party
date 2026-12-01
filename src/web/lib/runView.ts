@@ -14,7 +14,7 @@ export type StripState =
   | 'skipped';
 
 export interface StripItem {
-  key: 'plan' | 'implement' | 'checks' | 'review' | 'fix' | 'publish' | 'ci';
+  key: 'plan' | 'implement' | 'checks' | 'review' | 'fix' | 'test' | 'publish' | 'ci';
   label: string;
   state: StripState;
   /** What to show instead of the state word, e.g. "ready for you". */
@@ -36,6 +36,7 @@ const STRIP: { key: StripItem['key']; label: string; kinds: StageKind[] }[] = [
     label: 'Fix',
     kinds: ['check-fix', 'review-fix', 'ci-fix', 'verify-fix', 'feedback', 'resume-commit'],
   },
+  { key: 'test', label: 'Test', kinds: ['verify'] },
   { key: 'publish', label: 'Open PR', kinds: ['publish'] },
   { key: 'ci', label: 'GitHub CI', kinds: ['wait-ci'] },
 ];
@@ -47,9 +48,10 @@ const STRIP: { key: StripItem['key']; label: string; kinds: StageKind[] }[] = [
  */
 export function stageStrip(
   stages: readonly StageRow[],
-  run: Pick<RunSummary, 'stage'>,
+  run: Pick<RunSummary, 'stage'> & { headSha?: string | null },
   met: { met: number; total: number } | null = null,
   approved: boolean | null = null,
+  testSkipped = false,
 ): StripItem[] {
   const finished = isTerminal(run.stage);
   // The count sits on the latest cell that produced reports: Fix if one ran, else Implement.
@@ -65,6 +67,7 @@ export function stageStrip(
     else if (execs.some((s) => s.state === 'running')) state = finished ? 'stopped' : 'running';
     else state = last.state === 'succeeded' ? 'done' : (last.state as StripState);
     const ciFixes = key === 'ci' ? stages.filter((s) => s.kind === 'ci-fix').length : 0;
+    if (key === 'test') return testItem(execs, run, state, testSkipped);
     return {
       key,
       label,
@@ -76,6 +79,36 @@ export function stageStrip(
   });
   return [planItem(stages, run, approved), ...items];
 }
+
+/**
+ * The Test step. Done when testing succeeded on the run's current head; a pass on an older head
+ * says so. Skipped when testing did not apply to the change.
+ */
+function testItem(
+  execs: readonly StageRow[],
+  run: { stage: RunStage; headSha?: string | null },
+  state: StripState,
+  skipped: boolean,
+): StripItem {
+  const base = { key: 'test' as const, label: 'Test', count: execs.length };
+  if (execs.length === 0) {
+    return skipped ? { ...base, state: 'skipped', text: 'not needed' } : { ...base, state };
+  }
+  if (state !== 'done') return { ...base, state };
+  const head = run.headSha ?? null;
+  const onHead = head === null || execs.some((s) => str(record(s.input).headSha) === head);
+  if (onHead) return { ...base, state };
+  return isTerminal(run.stage)
+    ? { ...base, state: 'done', text: 'earlier version' }
+    : { ...base, state: 'pending', text: 'earlier version' };
+}
+
+/** Whether testing was skipped for the run's change: it said so and never ran. */
+export const testingSkipped = (
+  stages: readonly StageRow[],
+  events: readonly Pick<RunEvent, 'type'>[],
+): boolean =>
+  !stages.some((s) => s.kind === 'verify') && events.some((e) => e.type === 'verify.skipped');
 
 /**
  * The Plan step: writing, ready for you, or approved; stopped when the run ended before a plan
@@ -187,6 +220,9 @@ export function summarizeEvent(event: Pick<RunEvent, 'type' | 'payload'>): strin
       if (!stage) return type;
       const label = isRunStage(stage) ? stageLabel(stage) : stage;
       const note = s('note');
+      if (stage === 'fixing' && note && /^verify-fix \d+$/.test(note)) {
+        return 'Fixing what testing found';
+      }
       return note && !sameWords(note, label) && !sameWords(note, stage)
         ? `${label}: ${note}`
         : label;
@@ -285,6 +321,16 @@ export function summarizeEvent(event: Pick<RunEvent, 'type' | 'payload'>): strin
       if (found === null) return type;
       const round = num('round') !== null ? ` round ${num('round')}` : '';
       return `Review${round}: ${plural(found, 'finding')}${blocking !== null ? `, ${blocking} blocking` : ''}`;
+    }
+    case 'verify.skipped':
+      return s('reason') ? `Not tested: ${s('reason')}` : type;
+    case 'verify.result': {
+      const pass = num('pass');
+      const fail = num('fail');
+      const unverified = num('unverified');
+      return pass !== null && fail !== null && unverified !== null
+        ? `Tested: ${pass} work, ${fail} don't, ${unverified} couldn't be checked`
+        : type;
     }
     case 'triage.asked': {
       const n = Array.isArray(p.findings) ? p.findings.length : null;

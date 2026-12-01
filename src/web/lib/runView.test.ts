@@ -9,6 +9,7 @@ import {
   mayHaveLegacyPlan,
   stageStrip,
   summarizeEvent,
+  testingSkipped,
 } from './runView';
 
 let nextId = 1;
@@ -138,6 +139,7 @@ describe('stageStrip', () => {
       'Local checks',
       'Codex review',
       'Fix',
+      'Test',
       'Open PR',
       'GitHub CI',
     ]);
@@ -147,6 +149,7 @@ describe('stageStrip', () => {
       checks: 'done',
       review: 'done',
       fix: 'done',
+      test: 'skipped',
       publish: 'done',
       ci: 'done',
     });
@@ -196,6 +199,7 @@ describe('stageStrip', () => {
       checks: 'failed',
       review: 'pending',
       fix: 'blocked',
+      test: 'pending',
       publish: 'pending',
       ci: 'pending',
     });
@@ -209,6 +213,7 @@ describe('stageStrip', () => {
       checks: 'running',
       review: 'pending',
       fix: 'pending',
+      test: 'pending',
       publish: 'pending',
       ci: 'pending',
     });
@@ -421,5 +426,76 @@ describe('stall events and last activity', () => {
     expect(lastActivityLabel(at('2026-03-10T11:56:00Z'), now)).toBe('Last activity 4 min ago');
     expect(lastActivityLabel(at('2026-03-10T11:59:50Z'), now)).toBe('Last activity just now');
     expect(lastActivityLabel(at('2026-03-10T09:00:00Z'), now)).toBe('Last activity 2 h ago');
+  });
+});
+
+describe('stageStrip test step', () => {
+  const test = (
+    stages: StageRow[],
+    stage: RunStage,
+    headSha: string | null = null,
+    skipped = false,
+  ) => stageStrip(stages, { stage, headSha }, null, null, skipped).find((i) => i.key === 'test')!;
+  const verify = (state: StageState, headSha: string) =>
+    stage('verify', state, { input: { headSha, profile: 'web' } });
+
+  it('sits between Fix and Open PR', () => {
+    const keys = stageStrip([], run('implementing')).map((i) => i.key);
+    expect(keys.indexOf('test')).toBe(keys.indexOf('publish') - 1);
+    expect(keys.indexOf('test')).toBeGreaterThan(keys.indexOf('review'));
+  });
+
+  it('runs, is done on the current head, and fails when a criterion did not work', () => {
+    expect(test([verify('running', 'h1')], 'verifying', 'h1').state).toBe('running');
+    expect(test([verify('succeeded', 'h1')], 'publishing', 'h1')).toMatchObject({ state: 'done' });
+    expect(test([verify('failed', 'h1')], 'fixing', 'h1').state).toBe('failed');
+  });
+
+  it('says so when the pass was on an earlier head', () => {
+    expect(test([verify('succeeded', 'h1')], 'reviewing', 'h2')).toMatchObject({
+      state: 'pending',
+      text: 'earlier version',
+    });
+    expect(test([verify('succeeded', 'h1')], 'complete', 'h2')).toMatchObject({
+      state: 'done',
+      text: 'earlier version',
+    });
+  });
+
+  it('looks skipped when testing did not apply', () => {
+    expect(test([], 'awaiting_review', 'h1', true)).toMatchObject({ state: 'skipped' });
+    expect(test([], 'implementing', 'h1', false).state).toBe('pending');
+  });
+
+  it('finds out from the events that testing was skipped', () => {
+    expect(testingSkipped([], [{ type: 'verify.skipped' }])).toBe(true);
+    expect(testingSkipped([stage('verify', 'succeeded')], [{ type: 'verify.skipped' }])).toBe(
+      false,
+    );
+    expect(testingSkipped([], [])).toBe(false);
+  });
+});
+
+describe('summarizeEvent for testing', () => {
+  it('says why nothing was tested and what testing found', () => {
+    expect(
+      summarizeEvent({
+        type: 'verify.skipped',
+        payload: { reason: 'no test setup matches this change' },
+      }),
+    ).toBe('Not tested: no test setup matches this change');
+    expect(
+      summarizeEvent({ type: 'verify.result', payload: { pass: 2, fail: 1, unverified: 0 } }),
+    ).toBe("Tested: 2 work, 1 don't, 0 couldn't be checked");
+    expect(summarizeEvent({ type: 'verify.result', payload: {} })).toBe('verify.result');
+  });
+
+  it('words the fix turns for what testing found', () => {
+    expect(
+      summarizeEvent({ type: 'stage', payload: { stage: 'fixing', note: 'verify-fix 1' } }),
+    ).toBe('Fixing what testing found');
+    expect(
+      summarizeEvent({ type: 'stage', payload: { stage: 'verifying', note: 'round 1' } }),
+    ).toBe('Testing the change: round 1');
   });
 });

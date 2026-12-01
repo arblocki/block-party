@@ -23,6 +23,16 @@ export interface TurnReport {
   report: Report;
 }
 
+/** What testing the head found, for the PR's "Tested" section. */
+export interface PrVerifyResults {
+  /** The commit that was tested. */
+  sha: string;
+  profiles: {
+    profile: string;
+    results: { criterion: string; result: 'pass' | 'fail' | 'unverified'; note: string | null }[];
+  }[];
+}
+
 export interface PrBodyInput {
   plan: Plan;
   /** The last report: its acceptance list has the latest status. */
@@ -32,6 +42,8 @@ export interface PrBodyInput {
   checks: ChecksRunResult;
   reviewRounds: ReviewRoundInput[];
   runId: string;
+  /** What testing found on the published head, or why nothing was tested; omitted when unknown. */
+  verify?: PrVerifyResults | { skipped: string };
 }
 
 /** Stops `@name` from pinging anyone: inserts a zero-width space after the `@`. */
@@ -95,6 +107,28 @@ function location(f: Finding): string {
   return `${path}:${startLine}${endLine !== startLine ? `-${endLine}` : ''}`;
 }
 
+const TESTED_LABEL = {
+  pass: '✅ Works',
+  fail: "❌ Doesn't work",
+  unverified: "⚠️ Couldn't check",
+} as const;
+
+/** The "Tested" section: one table per test setup, or why nothing was tested. */
+function renderTested(verify: NonNullable<PrBodyInput['verify']>): string[] {
+  if ('skipped' in verify) return ['## Tested', '', `Not tested: ${inline(verify.skipped)}`, ''];
+  const out = ['## Tested', '', `Tested on \`${verify.sha.slice(0, 7)}\`.`, ''];
+  const several = verify.profiles.length > 1;
+  for (const p of verify.profiles) {
+    if (several) out.push(`### ${cell(p.profile)}`, '');
+    out.push('| Criterion | Result | Note |', '| --- | --- | --- |');
+    for (const r of p.results) {
+      out.push(`| ${cell(r.criterion)} | ${TESTED_LABEL[r.result]} | ${cell(r.note ?? '')} |`);
+    }
+    out.push('');
+  }
+  return out;
+}
+
 export function renderPrBody(input: PrBodyInput): string {
   const { plan, report, reports, checks, reviewRounds, runId } = input;
   const out: string[] = [];
@@ -156,6 +190,8 @@ export function renderPrBody(input: PrBodyInput): string {
     }
     out.push('');
   }
+
+  if (input.verify) out.push(...renderTested(input.verify));
 
   const unresolved = unresolvedBlocking(reviewRounds);
   if (unresolved.length > 0) {

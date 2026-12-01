@@ -111,6 +111,10 @@ describe('stageNoteLabel', () => {
     stageNote,
     planVersion,
   });
+  it('words a fix turn that follows from testing', () => {
+    expect(stageNoteLabel(r('fixing', 'verify-fix 2', null))).toBe('Fixing what testing found');
+    expect(stageNoteLabel(r('fixing', 'review-fix 2', null))).toBe('review-fix 2');
+  });
   it('builds the plan-ready label from the plan version, not the note', () => {
     expect(stageNoteLabel(r('awaiting_plan_approval', 'whatever', 3))).toBe('Plan v3 ready');
   });

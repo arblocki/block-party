@@ -30,6 +30,7 @@ import {
 } from './run-manager.js';
 import { matchCriteria, normalizeCriterion } from '../core/acceptance-match.js';
 import { parseBody } from './state.js';
+import { registerVerifyApi } from './verify-api.js';
 
 export interface RunsApiDeps {
   runs: RunStore;
@@ -566,6 +567,8 @@ export function registerRunsApi(app: Hono, deps: RunsApiDeps): void {
       throw e;
     }
   });
+
+  registerVerifyApi(app, runs, runOf);
 
   app.get('/api/runs/:id/events', (c) => {
     const run = runOf(c);
