@@ -1,8 +1,8 @@
 import { existsSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { createRequire } from 'node:module';
-import { fileURLToPath } from 'node:url';
 import { QaError } from '../errors.js';
+import { driverProcessCommand } from './locate.js';
 import type { Driver, DriverContext, McpServerSpec } from '../drivers.js';
 
 const INSTALL_HINT = "The test browser isn't installed. Run: `npx playwright install chromium`";
@@ -13,21 +13,6 @@ function mcpCliPath(): string {
     dirname(createRequire(import.meta.url).resolve('@playwright/mcp/package.json')),
     'cli.js',
   );
-}
-
-/**
- * The launcher that wraps the MCP server (see src/verify-drivers/browser-launcher.ts), as the
- * command line to start it: compiled next to this file's `dist/` tree, or the source under tsx.
- */
-function launcherCommand(): { command: string; args: string[] } {
-  const here = dirname(fileURLToPath(import.meta.url));
-  const dist = join(here, '../../../verify-drivers/browser-launcher.js');
-  if (existsSync(dist)) return { command: process.execPath, args: [dist] };
-  const tsx = createRequire(import.meta.url).resolve('tsx');
-  return {
-    command: process.execPath,
-    args: ['--import', tsx, join(here, '../../../verify-drivers/browser-launcher.ts')],
-  };
 }
 
 /** The Chromium that the pinned @playwright/mcp (through its own playwright-core) would launch. */
@@ -111,7 +96,7 @@ export function browserDriver(
           `Profile "${ctx.profile.name}" uses the browser, so it needs \`environment.url\` (the address of the app to open).`,
         );
       }
-      const launcher = launcherCommand();
+      const launcher = driverProcessCommand('browser-launcher');
       return {
         command: launcher.command,
         args: [

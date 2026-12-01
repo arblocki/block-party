@@ -52,6 +52,11 @@ describe('resolveVerifyConfig', () => {
       'profiles.0.commands',
     ],
     [
+      'a shell command that chains',
+      { profiles: [{ ...web, drivers: ['shell'], commands: { db: 'pnpm a && pnpm b' } }] },
+      'profiles.0.commands.db',
+    ],
+    [
       'sql without a database',
       { profiles: [{ ...web, drivers: ['sql'] }] },
       'profiles.0.environment.database',

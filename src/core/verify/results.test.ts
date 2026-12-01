@@ -93,6 +93,16 @@ describe('normalizeResults', () => {
     expect(out.problems).toHaveLength(6);
   });
 
+  it('keeps a #fragment on evidence that exists, and drops it when the file does not', () => {
+    const out = normalizeResults(
+      rep([{ criterion: 'A', result: 'pass', evidence: ['a.png#L12', 'gone.jsonl#L3'] }]),
+      ['A'],
+      ev,
+    );
+    expect(out.results[0]!.evidence).toEqual(['a.png#L12']);
+    expect(out.problems).toHaveLength(1);
+  });
+
   it('keeps a pass without evidence but notes it', () => {
     const out = normalizeResults(rep([{ criterion: 'A', result: 'pass' }]), ['A'], ev);
     expect(out.results[0]!.result).toBe('pass');

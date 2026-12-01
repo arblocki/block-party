@@ -116,7 +116,8 @@ export function normalizeResults(
     const r = reported[j]!;
     const evidence: string[] = [];
     for (const p of r.evidence) {
-      const bad = evidenceProblem(p, evidenceDir);
+      // `file#L12` points into a file (a transcript line): the file is what must exist.
+      const bad = evidenceProblem(p.replace(/#.*$/s, ''), evidenceDir);
       if (bad) problems.push(`Evidence "${p}" for "${criterion}" was dropped: it ${bad}.`);
       else if (!evidence.includes(p)) evidence.push(p);
     }

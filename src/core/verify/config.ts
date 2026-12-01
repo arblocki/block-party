@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs';
 import { isAbsolute, join } from 'node:path';
 import { parse as parseYaml } from 'yaml';
 import { z } from 'zod';
+import { unsafeBashCommand } from './bash-rules.js';
 import { matchGlob } from '../risk/glob.js';
 import { REPO_CONFIG_FILES } from '../risk/repo-config.js';
 
@@ -76,6 +77,12 @@ const ProfileSchema = z
         path: ['commands'],
         message: 'must not be empty when drivers include shell',
       });
+    }
+    if (p.drivers.includes('shell')) {
+      for (const [name, cmd] of Object.entries(p.commands)) {
+        const bad = unsafeBashCommand(cmd);
+        if (bad) ctx.addIssue({ code: 'custom', path: ['commands', name], message: bad });
+      }
     }
     if (p.drivers.includes('sql') && !p.environment.database) {
       ctx.addIssue({
