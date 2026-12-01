@@ -25,6 +25,16 @@ describe('resolveVerifyConfig', () => {
     );
   });
 
+  it('rejects a database image that could be read as a docker option', () => {
+    const bad = (image: string) =>
+      resolveVerifyConfig({
+        profiles: [{ ...web, environment: { database: { engine: 'postgres', image } } }],
+      });
+    expect(() => bad('--privileged')).toThrow();
+    expect(() => bad('a b')).toThrow();
+    expect(bad('ghcr.io/x/pg:16@sha256:abc').profiles).toHaveLength(1);
+  });
+
   it('accepts ready probes and fills mcpServer defaults', () => {
     const c = resolveVerifyConfig({
       profiles: [

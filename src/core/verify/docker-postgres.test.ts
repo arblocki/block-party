@@ -13,7 +13,9 @@ interface Call {
 }
 
 /** A fake docker; `exec` fails `notReady` times first. */
-function fake(opts: { notReady?: number; port?: string; fail?: Record<string, Error> } = {}) {
+function fake(
+  opts: { notReady?: number; port?: string; fail?: Record<string, Error>; exited?: boolean } = {},
+) {
   const calls: Call[] = [];
   let notReady = opts.notReady ?? 0;
   const run: CommandRunner = async (_cmd, args, o) => {
@@ -21,7 +23,9 @@ function fake(opts: { notReady?: number; port?: string; fail?: Record<string, Er
     const f = opts.fail?.[args[0]!];
     if (f) throw f;
     if (args[0] === 'run') return 'abc123\n';
-    if (args[0] === 'port') return opts.port ?? '127.0.0.1:49153\n[::]:49153\n';
+    if (args[0] === 'port') return opts.port ?? '127.0.0.1:49153\n';
+    if (args[0] === 'inspect') return opts.exited ? 'false\n' : 'true\n';
+    if (args[0] === 'logs') return 'FATAL: bad config\n';
     if (args[0] === 'exec' && notReady-- > 0) throw new Error('no response');
     return '';
   };
@@ -37,11 +41,12 @@ describe('createDockerPostgres', () => {
       sleep: async (ms) => void sleeps.push(ms),
     }).create({ runId: 'r1', image: 'postgres:16-alpine' });
     const run = d.calls[0]!;
+    expect(run.args).not.toContain('--rm');
+    expect(run.args[run.args.indexOf('--name') + 1]).toMatch(/^bp-verify-r1-[0-9a-f]{8}$/);
     expect(run.args).toEqual(
       expect.arrayContaining([
         'run',
         '-d',
-        '--rm',
         'block-party.run=r1',
         'block-party.verify=1',
         '127.0.0.1::5432',
@@ -104,6 +109,32 @@ describe('createDockerPostgres', () => {
     expect(d.calls.at(-1)!.args).toEqual(['rm', '-f', 'abc123']);
   });
 
+  it('removes the container by name when docker run itself fails or is aborted', async () => {
+    const d = fake({ fail: { run: new Error('killed') } });
+    await expect(
+      createDockerPostgres({ run: d.run }).create({ runId: 'r1', image: 'i' }),
+    ).rejects.toThrow(/killed/);
+    const name = d.calls[0]!.args[d.calls[0]!.args.indexOf('--name') + 1];
+    expect(d.calls[1]!.args).toEqual(['rm', '-f', name]);
+  });
+
+  it('fails fast when the container exited, with its log', async () => {
+    const d = fake({ notReady: 1e9, exited: true });
+    await expect(
+      createDockerPostgres({ run: d.run, sleep: async () => {} }).create({
+        runId: 'r1',
+        image: 'i',
+      }),
+    ).rejects.toThrow(/exited[\s\S]*FATAL: bad config/);
+    expect(d.calls.some((c) => c.args[0] === 'logs')).toBe(true);
+  });
+
+  it('treats a container that is already gone as removed, silently', async () => {
+    const d = fake({ fail: { rm: new Error('Error: No such container: abc') } });
+    const db = await createDockerPostgres({ run: d.run }).create({ runId: 'r', image: 'i' });
+    await db.stop();
+  });
+
   it('stop removes once, however often it is called, and never throws', async () => {
     const d = fake({ fail: { rm: new Error('boom') } });
     const db = await createDockerPostgres({ run: d.run }).create({ runId: 'r', image: 'i' });
@@ -132,7 +163,9 @@ describe('createDockerPostgres', () => {
 
 describe('parseHostPort', () => {
   it('reads the first mapping and rejects nonsense', () => {
-    expect(parseHostPort('0.0.0.0:32768\n[::]:32768\n')).toBe(32768);
+    expect(parseHostPort('127.0.0.1:32768\n')).toBe(32768);
+    expect(() => parseHostPort('0.0.0.0:32768\n')).toThrow(/not on loopback/);
+    expect(() => parseHostPort('127.0.0.1:1\n[::]:1\n')).toThrow(/not on loopback/);
     expect(() => parseHostPort('')).toThrow(/port/);
   });
 });
@@ -155,6 +188,7 @@ describe('sweepVerifyContainers', () => {
       ['rB', null],
     ]);
     expect(calls[0]).toContain('label=block-party.verify=1');
+    expect(calls[0]).toContain('-a');
     expect(calls.filter((a) => a[0] === 'rm')).toEqual([['rm', '-f', 'c2']]);
   });
 

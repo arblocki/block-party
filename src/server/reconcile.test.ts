@@ -668,12 +668,17 @@ describe('sweepLeftoverDatabases', () => {
     return { calls, run };
   }
   const removed = (calls: string[][]) => calls.filter((a) => a[0] === 'rm').map((a) => a[2]);
-  const sweep = (docker: ReturnType<typeof fakeDocker>) =>
+  const sweep = (
+    docker: ReturnType<typeof fakeDocker>,
+    commandOf: (pid: number) => Promise<string> = async () =>
+      'node /x/block-party/dist/cli/index.js',
+  ) =>
     sweepLeftoverDatabases({
       runs: store.runs,
       run: docker.run,
       hostname: HOST,
       isAlive: (pid) => pid === LIVE || pid === 9000,
+      commandOf,
       selfPid: 9000,
     });
 
@@ -689,17 +694,28 @@ describe('sweepLeftoverDatabases', () => {
     expect(removed(docker.calls)).toEqual(['c1', 'c2', 'c3']);
   });
 
-  it('keeps what another live server on this machine owns', async () => {
+  it('keeps what another live server owns, for known and unknown runs', async () => {
     addRun('r20260101-aaaaaa', { stage: 'verifying', ownerPid: LIVE });
     addRun('r20260101-cccccc', { stage: 'verifying', ownerHost: 'other' });
     const docker = fakeDocker([
       ['c1', 'r20260101-aaaaaa', '4002'],
-      // Created by another live process, in a store this server cannot see.
+      // Created by another live block-party, in a store this server cannot see.
       ['c2', 'r-elsewhere', '4002'],
       ['c3', 'r20260101-cccccc', '4001'],
       ['c4', 'r-gone', '4001'],
     ]);
     expect(await sweep(docker)).toEqual(['c4']);
+  });
+
+  it('is not fooled by a reused pid', async () => {
+    // The run is known and finished: its container goes, whatever the pid label says.
+    addRun('r20260101-aaaaaa', { stage: 'interrupted', ownerPid: DEAD });
+    const docker = fakeDocker([
+      ['c1', 'r20260101-aaaaaa', '4002'],
+      // Unknown run, live pid, but the pid is now some other program.
+      ['c2', 'r-elsewhere', '4002'],
+    ]);
+    expect(await sweep(docker, async () => '/usr/bin/vim notes.txt')).toEqual(['c1', 'c2']);
   });
 
   it('is a no-op when docker is absent', async () => {

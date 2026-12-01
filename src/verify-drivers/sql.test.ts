@@ -7,6 +7,7 @@ import {
   describeSchema,
   listTables,
   MAX_ROWS,
+  type QueryResult,
   runQuery,
   type SqlClient,
 } from './sql-core.js';
@@ -78,7 +79,11 @@ function fakeClient(rows: Array<Record<string, unknown>>, calls: unknown[][] = [
 describe('runQuery', () => {
   it('returns rows, count, and named column types', async () => {
     const calls: unknown[][] = [];
-    const r = await runQuery(fakeClient([{ id: 1, big: 10n }], calls), 'select $1', [1]);
+    const r = (await runQuery(
+      fakeClient([{ id: 1, big: 10n }], calls),
+      'select $1',
+      [1],
+    )) as QueryResult;
     expect(calls).toEqual([['select $1', [1]]]);
     expect(r).toMatchObject({ rowCount: 1, returnedRows: 1, truncated: false });
     expect(r.columns).toEqual([
@@ -91,9 +96,65 @@ describe('runQuery', () => {
 
   it('caps rows at 200 and says so', async () => {
     const many = Array.from({ length: 450 }, (_, i) => ({ id: i }));
-    const r = await runQuery(fakeClient(many), 'select');
+    const r = (await runQuery(fakeClient(many), 'select')) as QueryResult;
     expect(r.rows).toHaveLength(MAX_ROWS);
     expect(r).toMatchObject({ rowCount: 450, returnedRows: 200, truncated: true });
+  });
+});
+
+describe('runQuery with several statements and cursors', () => {
+  it('returns one result per statement, rows capped for each', async () => {
+    const f = (n: number) => ({
+      rows: Array.from({ length: n }, (_, i) => ({ i })),
+      rowCount: n,
+      fields: [{ name: 'i', dataTypeID: 23 }],
+    });
+    const client = {
+      query: async () => [f(250), f(1)] as never,
+    };
+    const r = (await runQuery(client, 'select 1; select 2')) as { statements: QueryResult[] };
+    expect(r.statements.map((x) => [x.rowCount, x.returnedRows, x.truncated])).toEqual([
+      [250, 200, true],
+      [1, 1, false],
+    ]);
+  });
+
+  it('reads one statement through the cursor, 201 rows at most', async () => {
+    let asked = 0;
+    const rows = Array.from({ length: 201 }, (_, i) => ({ i }));
+    const client: SqlClient = {
+      query: async () => {
+        throw new Error('not used');
+      },
+      readRows: async (_t, _p, max) => {
+        asked = max;
+        return { rows, rowCount: 201, fields: [] };
+      },
+    };
+    const r = (await runQuery(client, 'select', [])) as QueryResult;
+    expect(asked).toBe(201);
+    expect(r).toMatchObject({ returnedRows: 200, truncated: true, rowCount: null });
+  });
+
+  it('falls back to a plain query when the text has several statements', async () => {
+    const client: SqlClient = {
+      query: async () => [{ rows: [], rowCount: 0, fields: [] }] as never,
+      readRows: async () => {
+        throw new Error('cannot insert multiple commands into a prepared statement');
+      },
+    };
+    const r = (await runQuery(client, 'a; b')) as { statements: QueryResult[] };
+    expect(r.statements).toHaveLength(1);
+  });
+
+  it('passes other cursor errors on', async () => {
+    const client: SqlClient = {
+      query: async () => ({ rows: [], rowCount: 0, fields: [] }),
+      readRows: async () => {
+        throw new Error('syntax error');
+      },
+    };
+    await expect(runQuery(client, 'x')).rejects.toThrow('syntax error');
   });
 });
 

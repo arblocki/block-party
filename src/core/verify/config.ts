@@ -43,7 +43,10 @@ const EnvironmentSchema = z.strictObject({
   database: z
     .strictObject({
       engine: z.literal('postgres'),
-      image: z.string().min(1).default('postgres:16-alpine'),
+      image: z
+        .string()
+        .regex(/^[a-z0-9][\w./:@-]*$/i, 'is not a valid image name')
+        .default('postgres:16-alpine'),
     })
     .optional(),
 });

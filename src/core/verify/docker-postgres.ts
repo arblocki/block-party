@@ -17,6 +17,8 @@ export const PID_LABEL = 'block-party.pid';
 export const DOCKER_DOWN = "Docker isn't running; the database test needs it.";
 const READY_TIMEOUT_MS = 60_000;
 const POLL_MS = 500;
+const CALL_TIMEOUT_MS = 10_000;
+const RM_TIMEOUT_MS = 30_000;
 
 /** The real runner: `execFile` with the parent environment plus `opts.env`. */
 export const execRunner: CommandRunner = (cmd, args, opts = {}) =>
@@ -75,11 +77,25 @@ function realSleep(ms: number, signal?: AbortSignal): Promise<void> {
   });
 }
 
-/** `docker port` prints `127.0.0.1:49153` (and possibly an IPv6 line); the first port is taken. */
+/**
+ * `docker port` prints one line per mapping (`127.0.0.1:49153`); every one must be on loopback,
+ * and the first port is taken.
+ */
 export function parseHostPort(out: string): number {
-  const m = /:(\d+)\s*$/m.exec(out.trim());
-  if (!m) throw new Error(`Could not read the database port from docker: ${out.trim()}`);
-  return Number(m[1]);
+  const lines = out
+    .split('\n')
+    .map((l) => l.trim())
+    .filter(Boolean);
+  const maps = lines.map((l) => /^(.*):(\d+)$/.exec(l));
+  if (maps.length === 0 || maps.some((m) => !m)) {
+    throw new Error(`Could not read the database port from docker: ${out.trim()}`);
+  }
+  for (const m of maps) {
+    if (!['127.0.0.1', '[::1]', 'localhost'].includes(m![1]!)) {
+      throw new Error(`The database port is published on ${m![1]}, not on loopback only`);
+    }
+  }
+  return Number(maps[0]![2]);
 }
 
 /**
@@ -95,8 +111,9 @@ export function createDockerPostgres(opts: DockerPostgresOptions = {}): Database
 
   const rm = async (id: string): Promise<void> => {
     try {
-      await run('docker', ['rm', '-f', id]);
+      await run('docker', ['rm', '-f', id], { timeoutMs: RM_TIMEOUT_MS });
     } catch (e) {
+      if (/no such container/i.test(errText(e))) return;
       console.error(
         `Could not remove the test database container ${id.slice(0, 12)}: ${e instanceof Error ? e.message : String(e)}`,
       );
@@ -106,6 +123,7 @@ export function createDockerPostgres(opts: DockerPostgresOptions = {}): Database
   return {
     async create({ runId, image, signal }): Promise<DatabaseHandle> {
       const password = randomBytes(24).toString('base64url');
+      const name = `bp-verify-${runId}-${randomBytes(4).toString('hex')}`;
       let id: string;
       try {
         id = (
@@ -114,7 +132,8 @@ export function createDockerPostgres(opts: DockerPostgresOptions = {}): Database
             [
               'run',
               '-d',
-              '--rm',
+              '--name',
+              name,
               '--label',
               `${RUN_LABEL}=${runId}`,
               '--label',
@@ -134,6 +153,8 @@ export function createDockerPostgres(opts: DockerPostgresOptions = {}): Database
           )
         ).trim();
       } catch (e) {
+        // A killed or aborted `docker run` may still have created the container.
+        await rm(name);
         if (signal?.aborted) throw signal.reason;
         throw new Error(dockerDown(e) ? DOCKER_DOWN : `docker run failed: ${errText(e)}`, {
           cause: e,
@@ -143,7 +164,9 @@ export function createDockerPostgres(opts: DockerPostgresOptions = {}): Database
       let stopped: Promise<void> | null = null;
       const stop = (): Promise<void> => (stopped ??= rm(id));
       try {
-        const port = parseHostPort(await run('docker', ['port', id, '5432/tcp']));
+        const port = parseHostPort(
+          await run('docker', ['port', id, '5432/tcp'], { timeoutMs: CALL_TIMEOUT_MS }),
+        );
         // The 60 s cap starts now: the image pull (the slow part) is over.
         const deadline = now() + timeout;
         for (;;) {
@@ -153,14 +176,23 @@ export function createDockerPostgres(opts: DockerPostgresOptions = {}): Database
             await run(
               'docker',
               ['exec', id, 'pg_isready', '-h', '127.0.0.1', '-U', 'postgres', '-d', 'verify'],
-              { timeoutMs: 10_000, ...(signal ? { signal } : {}) },
+              { timeoutMs: CALL_TIMEOUT_MS, ...(signal ? { signal } : {}) },
             );
             break;
           } catch (e) {
             if (signal?.aborted) throw signal.reason;
-            if (now() >= deadline) {
+            const exited = await run('docker', ['inspect', '-f', '{{.State.Running}}', id], {
+              timeoutMs: CALL_TIMEOUT_MS,
+            }).then(
+              (o) => o.trim() === 'false',
+              () => false,
+            );
+            if (exited || now() >= deadline) {
+              const logs = await run('docker', ['logs', '--tail', '30', id], {
+                timeoutMs: CALL_TIMEOUT_MS,
+              }).catch(() => '');
               throw new Error(
-                `The database was not ready after ${Math.round(timeout / 1000)} s (${errText(e)})`,
+                `${exited ? 'The database container exited' : `The database was not ready after ${Math.round(timeout / 1000)} s`} (${errText(e)})${logs.trim() ? `\nIts log:\n${logs.trim()}` : ''}`,
                 { cause: e },
               );
             }
@@ -187,19 +219,24 @@ function errText(e: unknown): string {
  * ids it removed.
  */
 export async function sweepVerifyContainers(
-  isLive: (runId: string, ownerPid: number | null) => boolean,
+  isLive: (runId: string, ownerPid: number | null) => boolean | Promise<boolean>,
   run: CommandRunner = execRunner,
 ): Promise<string[]> {
   let out: string;
   try {
-    out = await run('docker', [
-      'ps',
-      '--no-trunc',
-      '--filter',
-      `label=${VERIFY_LABEL}=1`,
-      '--format',
-      `{{.ID}}\t{{.Label "${RUN_LABEL}"}}\t{{.Label "${PID_LABEL}"}}`,
-    ]);
+    out = await run(
+      'docker',
+      [
+        'ps',
+        '-a',
+        '--no-trunc',
+        '--filter',
+        `label=${VERIFY_LABEL}=1`,
+        '--format',
+        `{{.ID}}\t{{.Label "${RUN_LABEL}"}}\t{{.Label "${PID_LABEL}"}}`,
+      ],
+      { timeoutMs: CALL_TIMEOUT_MS },
+    );
   } catch {
     return [];
   }
@@ -208,11 +245,12 @@ export async function sweepVerifyContainers(
     const [id, runId = '', pidText = ''] = line.trim().split('\t');
     if (!id) continue;
     const pid = /^\d+$/.test(pidText) ? Number(pidText) : null;
-    if (isLive(runId, pid)) continue;
+    if (await isLive(runId, pid)) continue;
     try {
-      await run('docker', ['rm', '-f', id]);
+      await run('docker', ['rm', '-f', id], { timeoutMs: RM_TIMEOUT_MS });
       removed.push(id);
     } catch (e) {
+      if (/no such container/i.test(errText(e))) continue;
       console.error(
         `Could not remove the leftover test database ${id.slice(0, 12)}: ${errText(e)}`,
       );

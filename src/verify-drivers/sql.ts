@@ -11,6 +11,7 @@ import { basename, dirname } from 'node:path';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import pg from 'pg';
+import Cursor from 'pg-cursor';
 import { z } from 'zod';
 import {
   databaseUrlFromEnv,
@@ -71,17 +72,47 @@ function connect(): Promise<pg.Client> {
   return pending;
 }
 
+/** Wraps the connected client: one statement through a cursor, so rows are never all in memory. */
+function sqlClient(c: pg.Client): SqlClient {
+  return {
+    query: (text, params) => c.query(text, params) as never,
+    async readRows(text, params, max) {
+      const cursor = c.query(new Cursor(text, params));
+      try {
+        const rows = await new Promise<Array<Record<string, unknown>>>((resolve, reject) =>
+          cursor.read(max, (err, r) => (err ? reject(err) : resolve(r))),
+        );
+        const result = (cursor as unknown as { _result: pg.QueryResult })._result;
+        return {
+          rows,
+          rowCount: result.rowCount ?? rows.length,
+          fields: result.fields ?? [],
+        };
+      } finally {
+        await new Promise<void>((r) => cursor.close(() => r()));
+      }
+    },
+  };
+}
+
 async function call(op: string, input: unknown, fn: (c: SqlClient) => Promise<unknown>) {
   let text: string;
   let isError = false;
   let n: number;
   try {
-    const result = await fn(await connect());
+    const result = await fn(sqlClient(await connect()));
     n = log({ op, input, result });
     text = JSON.stringify(result, null, 2);
   } catch (e) {
     isError = true;
     const message = e instanceof Error ? e.message : String(e);
+    // A client-side timeout leaves the statement running on the server: dropping the
+    // connection cancels it, and the next call connects afresh instead of queueing behind it.
+    if (/query read timeout/i.test(message)) {
+      const stuck = client;
+      client = null;
+      void stuck?.end().catch(() => {});
+    }
     n = log({ op, input, error: message });
     text = message;
   }

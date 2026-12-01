@@ -1,15 +1,19 @@
 import pg from 'pg';
 
 /** What the driver needs from a connected client (a `pg` Client or a test double). */
+export interface SqlResult {
+  rows: Array<Record<string, unknown>>;
+  rowCount: number | null;
+  fields: Array<{ name: string; dataTypeID: number }>;
+}
+
 export interface SqlClient {
-  query(
-    text: string,
-    params?: unknown[],
-  ): Promise<{
-    rows: Array<Record<string, unknown>>;
-    rowCount: number | null;
-    fields: Array<{ name: string; dataTypeID: number }>;
-  }>;
+  /**
+   * Reads at most `max` rows through a cursor (one statement only), so a huge result is never
+   * held in memory. Rejects with "multiple commands" when the text has several statements.
+   */
+  readRows?(text: string, params: unknown[] | undefined, max: number): Promise<SqlResult>;
+  query(text: string, params?: unknown[]): Promise<SqlResult>;
 }
 
 export const MAX_ROWS = 200;
@@ -50,6 +54,7 @@ const typeNames = new Map<number, string>(
 );
 
 export interface QueryResult {
+  /** Rows the statement affected or returned; null when the result was cut off (unknown). */
   rowCount: number | null;
   returnedRows: number;
   truncated: boolean;
@@ -66,23 +71,41 @@ export function jsonSafe(value: unknown): unknown {
   );
 }
 
-export async function runQuery(
-  client: SqlClient,
-  sql: string,
-  params?: unknown[],
-): Promise<QueryResult> {
-  const res = await client.query(sql, params);
+function shape(res: SqlResult, cursor: boolean): QueryResult {
   const rows = res.rows ?? [];
+  const truncated = rows.length > MAX_ROWS;
   return {
-    rowCount: res.rowCount,
+    rowCount: cursor && truncated ? null : res.rowCount,
     returnedRows: Math.min(rows.length, MAX_ROWS),
-    truncated: rows.length > MAX_ROWS,
+    truncated,
     columns: (res.fields ?? []).map((f) => ({
       name: f.name,
       type: typeNames.get(f.dataTypeID) ?? `oid:${f.dataTypeID}`,
     })),
     rows: rows.slice(0, MAX_ROWS).map((r) => jsonSafe(r) as Record<string, unknown>),
   };
+}
+
+/**
+ * Runs the SQL. One statement is read through a cursor (capped at 200 rows, 201 read to see
+ * whether there were more); several statements come back as `{ statements: [...] }`, one result
+ * each, rows capped per statement.
+ */
+export async function runQuery(
+  client: SqlClient,
+  sql: string,
+  params?: unknown[],
+): Promise<QueryResult | { statements: QueryResult[] }> {
+  if (client.readRows) {
+    try {
+      return shape(await client.readRows(sql, params, MAX_ROWS + 1), true);
+    } catch (e) {
+      if (!/multiple commands/i.test(e instanceof Error ? e.message : String(e))) throw e;
+    }
+  }
+  const res = (await client.query(sql, params)) as SqlResult | SqlResult[];
+  if (Array.isArray(res)) return { statements: res.map((r) => shape(r, false)) };
+  return shape(res, false);
 }
 
 const SYSTEM = `('pg_catalog', 'information_schema')`;
