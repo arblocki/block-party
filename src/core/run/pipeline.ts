@@ -53,6 +53,7 @@ import {
 import {
   PublishError,
   renderPrBody,
+  type PrBodyInput,
   type CiWaitState,
   type PublishOptions,
   type PublishResult,
@@ -81,6 +82,7 @@ import {
   VERIFY_ROUND_BASE,
   countResults,
   diffSummary,
+  testedForPr,
   testedLine,
   verifiedProfiles,
   findingProfile,
@@ -1595,6 +1597,16 @@ async function testedSummary(ctx: Ctx): Promise<string | null> {
   }
 }
 
+/** What the PR's "Tested" section says about `head`; left out when it cannot be worked out. */
+async function testedForPrBody(ctx: Ctx, head: string): Promise<PrBodyInput['verify']> {
+  try {
+    const { plan } = await verifyPlanFor(ctx, head);
+    return testedForPr(ctx.rec.listVerifyResults(), head, plan);
+  } catch {
+    return undefined;
+  }
+}
+
 const CI_GAP_OPTIONS: DecisionOption[] = [
   { id: 'retry', label: 'Try another fix round' },
   { id: 'stop', label: 'Stop' },
@@ -1708,6 +1720,7 @@ async function publishOnce(ctx: Ctx): Promise<CiFailure | null> {
     checks: ctx.lastChecks,
     reviewRounds: ctx.rounds,
     runId: st.id,
+    verify: await testedForPrBody(ctx, head),
   });
   const repo = { owner: st.owner, repo: st.repo };
   const github = await deps.github();

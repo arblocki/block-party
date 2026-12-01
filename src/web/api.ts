@@ -90,6 +90,15 @@ export async function api<T>(path: string, init: RequestInit = {}): Promise<T> {
   return (await res.json()) as T;
 }
 
+/** GETs a file (an evidence image, say) as a Blob, with the session token. */
+export async function apiBlob(path: string): Promise<Blob> {
+  const headers = new Headers();
+  if (token) headers.set(TOKEN_HEADER, token);
+  const res = await fetch(path, { headers });
+  if (!res.ok) throw new ApiError(res.status, `${res.status} ${res.statusText}`);
+  return res.blob();
+}
+
 const BACKOFF_START_MS = 1000;
 const BACKOFF_MAX_MS = 10_000;
 

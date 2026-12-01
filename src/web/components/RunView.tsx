@@ -12,6 +12,7 @@ import {
   mayHaveLegacyPlan,
   stageStrip,
   summarizeEvent,
+  testingSkipped,
   type StripState,
 } from '../lib/runView';
 import type {
@@ -23,6 +24,7 @@ import type {
   RunFindings,
   RunPlan,
   StageRow,
+  VerifyRound,
 } from '../types';
 import { headingText, linkButton, sectionHeading, TopBar } from './AppShell';
 import { DecisionItem } from './DecisionItem';
@@ -31,6 +33,7 @@ import { listClass } from './PickerShell';
 import { AcceptanceSection, EvidenceSection, PlanSection } from './RunEvidence';
 import { RunTerminalSection } from './RunTerminalSection';
 import { StageBadge } from './StageBadge';
+import { VerifyPanel } from './VerifyPanel';
 
 const EVENT_PAGE = 2000;
 /** Run-event types after which stage rows or decisions have likely changed. */
@@ -38,6 +41,8 @@ const REFETCH_TYPES = new Set([
   'stage',
   'checks.result',
   'review.result',
+  'verify.result',
+  'verify.skipped',
   'pr',
   'publish.stopped',
   'run.interrupted',
@@ -71,6 +76,13 @@ const reviewSignature = (stages: StageRow[]): string =>
     .map((s) => `${s.id}:${s.state}`)
     .join(',');
 
+/** Verify executions, so the results are refetched when one changes. */
+const verifySignature = (stages: StageRow[]): string =>
+  stages
+    .filter((s) => s.kind === 'verify')
+    .map((s) => `${s.id}:${s.state}`)
+    .join(',');
+
 /** Criteria of the plan that are met; extra report entries are not counted. */
 const metCount = (items: AcceptanceItem[] | null) => {
   const planned = (items ?? []).filter((i) => !i.extra);
@@ -81,14 +93,22 @@ function Strip({
   detail,
   acceptance,
   plans,
+  events,
 }: {
   detail: RunDetailResponse;
   acceptance: AcceptanceItem[] | null;
   plans: PlanVersion[] | null;
+  events: RunEvent[];
 }) {
   // Without plan versions (still loading, or an old run) the strip works it out from the stages.
   const approved = plans && plans.length > 0 ? plans.some((p) => p.status === 'approved') : null;
-  const items = stageStrip(detail.stages, detail.run, metCount(acceptance), approved);
+  const items = stageStrip(
+    detail.stages,
+    detail.run,
+    metCount(acceptance),
+    approved,
+    testingSkipped(detail.stages, events),
+  );
   return (
     <ol className="mb-6 flex flex-wrap gap-2" aria-label="Stages">
       {items.map((i) => (
@@ -167,6 +187,7 @@ export function RunView({ id }: { id: string }) {
   const [acceptance, setAcceptance] = useState<AcceptanceItem[] | null>(null);
   const [rounds, setRounds] = useState<ReviewRound[] | null>(null);
   const [findingsError, setFindingsError] = useState<string | null>(null);
+  const [verifyRounds, setVerifyRounds] = useState<VerifyRound[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [cancelNote, setCancelNote] = useState<string | null>(null);
   const [cancelling, setCancelling] = useState(false);
@@ -195,6 +216,26 @@ export function RunView({ id }: { id: string }) {
     let acceptanceSeq = 0;
     let acceptanceSignature: string | null = null;
     let detailSeq = 0;
+    let verifySeq = 0;
+    let verifySig: string | null = null;
+
+    const loadVerify = () => {
+      const seq = ++verifySeq;
+      return api<{ rounds: VerifyRound[] }>(`/api/runs/${id}/verify`).then(
+        (r) => alive() && seq === verifySeq && setVerifyRounds(r.rounds),
+        () => {
+          // Shown as absent; the next change of verify stages tries again.
+          if (alive() && seq === verifySeq) verifySig = null;
+        },
+      );
+    };
+
+    const refreshVerify = (d: RunDetailResponse) => {
+      const sig = verifySignature(d.stages);
+      if (sig === verifySig) return;
+      verifySig = sig;
+      void loadVerify();
+    };
 
     const loadFindings = () => {
       const seq = ++findingsSeq;
@@ -276,6 +317,7 @@ export function RunView({ id }: { id: string }) {
           setError(null);
           refreshPlans(d);
           refreshAcceptance(d);
+          refreshVerify(d);
           const sig = reviewSignature(d.stages);
           if (sig !== signature) {
             signature = sig;
@@ -303,6 +345,7 @@ export function RunView({ id }: { id: string }) {
         void loadFindings();
         refreshPlans(first);
         refreshAcceptance(first);
+        refreshVerify(first);
         const all: RunEvent[] = [];
         for (;;) {
           const page = await api<{ events: RunEvent[]; lastId: number }>(
@@ -501,7 +544,7 @@ export function RunView({ id }: { id: string }) {
           {working && activity && <span>{activity}</span>}
         </div>
       </header>
-      <Strip detail={detail} acceptance={acceptance} plans={plans} />
+      <Strip detail={detail} acceptance={acceptance} plans={plans} events={events} />
       {open.length > 0 && (
         <section className="mb-8" aria-labelledby="needs-you">
           <h2 id="needs-you" className={sectionHeading}>
@@ -557,6 +600,7 @@ export function RunView({ id }: { id: string }) {
         findingsError={findingsError}
         headSummary={headSummary}
       />
+      <VerifyPanel runId={run.id} rounds={verifyRounds} headSha={run.headSha} />
       <RunTerminalSection runId={run.id} stage={run.stage} events={events} />
       <Activity events={events} />
     </div>

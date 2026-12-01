@@ -196,6 +196,21 @@ export interface RunEvent {
   payload: unknown;
 }
 
+/** One round of GET /api/runs/:id/verify: what the tester found on one commit. */
+export interface VerifyRound {
+  round: number;
+  sha: string;
+  profiles: {
+    profile: string;
+    results: {
+      criterion: string;
+      result: 'pass' | 'fail' | 'unverified';
+      note: string | null;
+      evidence: { path: string; kind: 'image' | 'text' | 'other' }[];
+    }[];
+  }[];
+}
+
 /** GET /api/runs/:id/plan */
 export interface RunPlan {
   text: string;
