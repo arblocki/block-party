@@ -26,7 +26,7 @@ import type {
   StageRow,
   VerifyRound,
 } from '../types';
-import { headingText, linkButton, sectionHeading, TopBar } from './AppShell';
+import { AppFooter, headingText, linkButton, sectionHeading, TopBar } from './AppShell';
 import { DecisionItem } from './DecisionItem';
 import { PlanPanel, panelHasControls } from './PlanPanel';
 import { listClass } from './PickerShell';
@@ -457,6 +457,7 @@ export function RunView({ id }: { id: string }) {
         ) : (
           <p className="text-muted">Loading…</p>
         )}
+        <AppFooter />
       </div>
     );
   }
@@ -603,6 +604,7 @@ export function RunView({ id }: { id: string }) {
       <VerifyPanel runId={run.id} rounds={verifyRounds} headSha={run.headSha} />
       <RunTerminalSection runId={run.id} stage={run.stage} events={events} />
       <Activity events={events} />
+      <AppFooter />
     </div>
   );
 }
