@@ -51,9 +51,14 @@ export function neutraliseMentions(text: string): string {
   return text.replace(/@(?=\w)/g, '@​');
 }
 
+/** Stops agent text from rendering as HTML, a link or a remote image. */
+function noMarkup(text: string): string {
+  return text.replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/\[/g, '\\[');
+}
+
 /** Agent text for a table cell: neutralised, single line, `|` escaped. */
 function cell(text: string): string {
-  return neutraliseMentions(text)
+  return noMarkup(neutraliseMentions(text))
     .replace(/\s*[\r\n]+\s*/g, ' ')
     .replace(/\|/g, '\\|')
     .trim();
@@ -61,7 +66,7 @@ function cell(text: string): string {
 
 /** Agent text for a list item or paragraph: neutralised, newlines collapsed. */
 function inline(text: string): string {
-  return neutraliseMentions(text)
+  return noMarkup(neutraliseMentions(text))
     .replace(/\s*[\r\n]+\s*/g, ' ')
     .trim();
 }

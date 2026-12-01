@@ -49,7 +49,7 @@ describe('VerifyPanel', () => {
     expect(out).toContain('nothing happened');
     expect(out).toContain('Screenshot: shot.png');
     expect(out).toContain('out.log');
-    expect(out).toContain('1 work, 1 doesn&#x27;t work, 1 couldn&#x27;t be checked');
+    expect(out).toContain('1 works, 1 doesn&#x27;t work, 1 couldn&#x27;t be checked');
     expect(out).not.toContain('earlier version');
     expect(out).not.toContain('<select');
   });

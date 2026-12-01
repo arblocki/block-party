@@ -1,5 +1,6 @@
 import { isTerminal, RUN_STAGES, type RunStage } from '../../core/run/machine';
 import { stageLabel } from './stageLabel';
+import { countsLine } from './verify';
 import type { RunEvent, RunSummary, StageKind, StageRow } from '../types';
 
 export type StripState =
@@ -92,7 +93,7 @@ function testItem(
 ): StripItem {
   const base = { key: 'test' as const, label: 'Test', count: execs.length };
   if (execs.length === 0) {
-    return skipped ? { ...base, state: 'skipped', text: 'not needed' } : { ...base, state };
+    return skipped ? { ...base, state: 'skipped', text: 'skipped' } : { ...base, state };
   }
   if (state !== 'done') return { ...base, state };
   const head = run.headSha ?? null;
@@ -329,7 +330,7 @@ export function summarizeEvent(event: Pick<RunEvent, 'type' | 'payload'>): strin
       const fail = num('fail');
       const unverified = num('unverified');
       return pass !== null && fail !== null && unverified !== null
-        ? `Tested: ${pass} work, ${fail} don't, ${unverified} couldn't be checked`
+        ? `Tested: ${countsLine({ pass, fail, unverified })}`
         : type;
     }
     case 'triage.asked': {

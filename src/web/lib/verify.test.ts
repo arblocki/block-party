@@ -49,7 +49,7 @@ describe('verify view helpers', () => {
     expect(roundCounts(round)).toEqual({ pass: 2, fail: 1, unverified: 1 });
     expect(countsLine(roundCounts(round))).toBe("2 work, 1 doesn't work, 1 couldn't be checked");
     expect(countsLine({ pass: 3, fail: 2, unverified: 0 })).toBe("3 work, 2 don't work");
-    expect(countsLine({ pass: 1, fail: 0, unverified: 0 })).toBe('1 work');
+    expect(countsLine({ pass: 1, fail: 0, unverified: 0 })).toBe('1 works');
   });
 
   it('builds the evidence URL with the path encoded', () => {

@@ -141,7 +141,7 @@ export function testedLine(
   const tested = latestOnHead(rows, head);
   if (tested.length > 0) {
     const n = countResults(tested);
-    const parts = [`${n.pass} work`];
+    const parts = [`${n.pass} ${n.pass === 1 ? 'works' : 'work'}`];
     if (n.fail > 0) parts.push(`${n.fail} don't work`);
     if (n.unverified > 0) parts.push(`${n.unverified} couldn't be checked`);
     return `Tested: ${parts.join(', ')}.`;
@@ -151,7 +151,7 @@ export function testedLine(
 }
 
 /** Why a head was not tested, in words for a person. */
-function notTestedReason(plan: Extract<VerifyPlan, { applies: false }>): string {
+export function notTestedReason(plan: Extract<VerifyPlan, { applies: false }>): string {
   return plan.configured ? plan.reason : 'this project has no automatic testing set up';
 }
 

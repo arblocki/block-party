@@ -61,7 +61,7 @@ describe('planVerify and testedLine', () => {
     const plan = planVerify(config, ['src/a.ts'], ['c']);
     expect(
       testedLine([row(1, 'fail', 'old'), row(2, 'pass'), row(2, 'unverified')], 'h', plan),
-    ).toBe("Tested: 1 work, 1 couldn't be checked.");
+    ).toBe("Tested: 1 works, 1 couldn't be checked.");
     expect(testedLine([row(1, 'fail')], 'h', plan)).toBe("Tested: 0 work, 1 don't work.");
     expect(testedLine([], 'h', plan)).toBeNull();
   });

@@ -82,6 +82,7 @@ import {
   VERIFY_ROUND_BASE,
   countResults,
   diffSummary,
+  notTestedReason,
   testedForPr,
   testedLine,
   verifiedProfiles,
@@ -1360,7 +1361,7 @@ async function verifyPass(ctx: Ctx): Promise<'done' | 'fixed'> {
   const head = await deps.git.headSha(st.worktreePath);
   const { plan, files } = await verifyPlanFor(ctx, head);
   if (!plan.applies) {
-    ctx.rec.event('verify.skipped', { reason: plan.reason, head });
+    ctx.rec.event('verify.skipped', { reason: notTestedReason(plan), head });
     return 'done';
   }
   // A resume does not test again what was already tested on this head.
