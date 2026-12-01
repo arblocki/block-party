@@ -463,7 +463,10 @@ describe('stageStrip test step', () => {
   });
 
   it('looks skipped when testing did not apply', () => {
-    expect(test([], 'awaiting_review', 'h1', true)).toMatchObject({ state: 'skipped' });
+    expect(test([], 'awaiting_review', 'h1', true)).toMatchObject({
+      state: 'skipped',
+      text: 'skipped',
+    });
     expect(test([], 'implementing', 'h1', false).state).toBe('pending');
   });
 
@@ -486,7 +489,7 @@ describe('summarizeEvent for testing', () => {
     ).toBe('Not tested: no test setup matches this change');
     expect(
       summarizeEvent({ type: 'verify.result', payload: { pass: 2, fail: 1, unverified: 0 } }),
-    ).toBe("Tested: 2 work, 1 don't, 0 couldn't be checked");
+    ).toBe("Tested: 2 work, 1 doesn't work");
     expect(summarizeEvent({ type: 'verify.result', payload: {} })).toBe('verify.result');
   });
 

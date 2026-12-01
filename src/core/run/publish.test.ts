@@ -547,6 +547,27 @@ describe('renderPrBody', () => {
       expect(md.indexOf('## Tested')).toBeGreaterThan(md.indexOf('## Codex review'));
     });
 
+    it('keeps agent text from rendering as html, links or images', () => {
+      const md = withVerify({
+        sha: SHA,
+        profiles: [
+          {
+            profile: 'web',
+            results: [
+              {
+                criterion: '<img src=x> ![a](http://evil/x.png)',
+                result: 'pass',
+                note: '[click](http://evil)',
+              },
+            ],
+          },
+        ],
+      });
+      expect(md).not.toContain('<img');
+      expect(md).not.toMatch(/(?<!\\)\[/);
+      expect(md).toContain('&lt;img src=x&gt;');
+    });
+
     it('heads each table when several test setups ran', () => {
       const md = withVerify({
         sha: SHA,

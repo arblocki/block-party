@@ -208,14 +208,23 @@ describe('GET /api/runs/:id/verify/evidence', () => {
     expect((await get(url('sub'))).status).toBe(403);
   });
 
-  it('refuses an evidence directory that is itself a link out', async () => {
+  it('refuses a link in the evidence, profile, round or verify directory', async () => {
     const outside = join(root, 'outside');
-    mkdirSync(join(outside, 'verify-evidence'), { recursive: true });
-    writeFileSync(join(outside, 'verify-evidence', 'a.txt'), 'x');
-    mkdirSync(join(runDir, 'verify', 'round-2'), { recursive: true });
-    symlinkSync(join(outside, 'verify-evidence'), join(runDir, 'verify', 'round-2', 'web'));
-    // The profile directory resolves outside, but evidence/ is not under it: not found.
-    expect((await get(url('a.txt', '2'))).status).toBe(404);
+    mkdirSync(join(outside, 'evidence'), { recursive: true });
+    writeFileSync(join(outside, 'evidence', 'a.txt'), 'x');
+    // Evidence directory itself.
+    mkdirSync(join(runDir, 'verify', 'round-2', 'web'), { recursive: true });
+    symlinkSync(join(outside, 'evidence'), join(runDir, 'verify', 'round-2', 'web', 'evidence'));
+    expect((await get(url('a.txt', '2'))).status).toBe(403);
+    // Profile directory.
+    mkdirSync(join(runDir, 'verify', 'round-3'), { recursive: true });
+    symlinkSync(outside, join(runDir, 'verify', 'round-3', 'web'));
+    expect((await get(url('a.txt', '3'))).status).toBe(403);
+    // Round directory.
+    mkdirSync(join(outside, 'web'), { recursive: true });
+    symlinkSync(join(outside, 'evidence'), join(outside, 'web', 'evidence'));
+    symlinkSync(outside, join(runDir, 'verify', 'round-4'));
+    expect((await get(url('a.txt', '4'))).status).toBe(403);
   });
 
   it('refuses a file over 20 MB and answers 404 for a missing one or run', async () => {

@@ -22,19 +22,26 @@ const BADGE_CLASS: Record<'success' | 'error' | 'warning', string> = {
 
 type Evidence = VerifyRound['profiles'][number]['results'][number]['evidence'][number];
 
-/** Opens a fetched file in a new tab (text and images), or saves it (anything else). */
+/**
+ * Opens a fetched file in a new tab (text and images), or saves it (anything else). The tab is
+ * opened on the click itself, so a popup blocker allows it; it is pointed at the file after.
+ */
 async function openEvidence(url: string, name: string, kind: Evidence['kind']): Promise<void> {
-  const blob = await apiBlob(url);
-  const href = URL.createObjectURL(blob);
-  if (kind === 'other') {
-    const a = document.createElement('a');
-    a.href = href;
-    a.download = name;
-    a.click();
-  } else {
-    window.open(href, '_blank', 'noopener');
+  const tab = kind === 'other' ? null : window.open('about:blank', '_blank');
+  try {
+    const href = URL.createObjectURL(await apiBlob(url));
+    if (tab) tab.location.href = href;
+    else {
+      const a = document.createElement('a');
+      a.href = href;
+      a.download = name;
+      a.click();
+    }
+    setTimeout(() => URL.revokeObjectURL(href), 60_000);
+  } catch (e) {
+    tab?.close();
+    throw e;
   }
-  setTimeout(() => URL.revokeObjectURL(href), 60_000);
 }
 
 function EvidenceItem({ url, item }: { url: string; item: Evidence }) {

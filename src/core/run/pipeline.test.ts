@@ -3887,7 +3887,7 @@ describe('verify stage', () => {
     const body = store
       .listDecisions({ runId: out.runId })
       .find((d) => d.kind === 'final_review')!.body;
-    expect(body).toContain('Tested: 1 work.');
+    expect(body).toContain('Tested: 1 works.');
     expect(h.calls.published[0]!.body).toContain('## Tested\n\nTested on `');
     expect(h.calls.published[0]!.body).toContain('✅ Works');
   });
@@ -4292,6 +4292,6 @@ describe('verify stage', () => {
     const body = store
       .listDecisions({ runId: out.runId, status: 'open' })
       .find((d) => d.kind === 'final_review')!.body;
-    expect(body).toContain('Tested: 1 work.');
+    expect(body).toContain('Tested: 1 works.');
   });
 });

@@ -1,5 +1,5 @@
-import { lstatSync, readFileSync, realpathSync, statSync } from 'node:fs';
-import { extname, isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { closeSync, constants, fstatSync, openSync, readFileSync, realpathSync } from 'node:fs';
+import { dirname, extname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import type { Context, Hono } from 'hono';
 import type { RunRow, RunStore } from '../core/store/runs.js';
 
@@ -97,25 +97,42 @@ export function registerVerifyApi(
     }
     if (path.split(/[\\/]/).some((s) => s === '..')) return bad(c, 400, 'invalid path');
     try {
-      const base = realpathSync(
-        join(run.runDir, 'verify', `round-${roundRaw}`, profile, 'evidence'),
-      );
+      // Every directory on the way must be a real one: no link in verify/, round, profile or evidence.
+      const verifyRoot = realpathSync(join(run.runDir, 'verify'));
+      const base = realpathSync(join(verifyRoot, `round-${roundRaw}`, profile, 'evidence'));
+      if (base !== join(verifyRoot, `round-${roundRaw}`, profile, 'evidence')) {
+        return bad(c, 403, 'not a regular file');
+      }
       const wanted = resolve(base, path);
       const rel = relative(base, wanted);
       if (rel === '' || rel.startsWith('..') || isAbsolute(rel)) return bad(c, 400, 'invalid path');
-      // A link anywhere on the way (the file itself or a directory) would resolve elsewhere.
-      if (lstatSync(wanted).isSymbolicLink()) return bad(c, 403, 'not a regular file');
-      const real = realpathSync(wanted);
-      if (real !== wanted) return bad(c, 403, 'not a regular file');
-      const st = statSync(real);
-      if (!st.isFile()) return bad(c, 403, 'not a regular file');
-      if (st.size > MAX_EVIDENCE_BYTES) return bad(c, 403, 'file too large');
+      if (realpathSync(dirname(wanted)) !== dirname(wanted))
+        return bad(c, 403, 'not a regular file');
+      let fd: number;
+      try {
+        // O_NOFOLLOW refuses a link as the file itself; the fd is then checked and read, so the
+        // file cannot change between the check and the read.
+        fd = openSync(wanted, constants.O_RDONLY | constants.O_NOFOLLOW);
+      } catch (e) {
+        if ((e as NodeJS.ErrnoException).code === 'ELOOP') return bad(c, 403, 'not a regular file');
+        throw e;
+      }
+      let data: Buffer;
+      try {
+        const st = fstatSync(fd);
+        if (!st.isFile()) return bad(c, 403, 'not a regular file');
+        if (st.size > MAX_EVIDENCE_BYTES) return bad(c, 403, 'file too large');
+        data = readFileSync(fd);
+      } finally {
+        closeSync(fd);
+      }
+      const real = wanted;
       const { type, kind } = typeOf(real);
       const name = real
         .split(sep)
         .at(-1)!
         .replace(/[^\w.-]/g, '_');
-      return c.body(readFileSync(real), 200, {
+      return c.body(new Uint8Array(data), 200, {
         'Content-Type': type,
         'X-Content-Type-Options': 'nosniff',
         'Content-Disposition': `${kind === 'image' ? 'inline' : 'attachment'}; filename="${name}"`,
