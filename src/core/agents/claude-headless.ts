@@ -79,6 +79,8 @@ export function createHeadlessClaude(opts: HeadlessClaudeOptions = {}): Implemen
       input.agentsPath,
       '--add-dir',
       input.runDir,
+      // The QA agent works in the project checkout: no project, local or user settings may merge in.
+      ...(input.role === 'qa' ? ['--setting-sources', ''] : []),
       ...(input.mcpConfigPath ? ['--mcp-config', input.mcpConfigPath, '--strict-mcp-config'] : []),
       ...(input.allowedTools.length ? ['--allowedTools', ...input.allowedTools] : []),
       ...(input.disallowedTools.length ? ['--disallowedTools', ...input.disallowedTools] : []),

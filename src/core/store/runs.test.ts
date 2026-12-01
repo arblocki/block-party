@@ -627,6 +627,16 @@ describe('run store', () => {
       expect(runs.listVerifyResults('other')).toEqual([]);
     });
 
+    it('keeps profile order when a profile is recorded again', () => {
+      runs.recordVerifyResults('r1', 5, 1, 'sha1', 'web', [res('A', 'fail')]);
+      runs.recordVerifyResults('r1', 5, 1, 'sha1', 'api', [res('A', 'fail')]);
+      runs.recordVerifyResults('r1', 6, 1, 'sha2', 'web', [res('A', 'pass')]);
+      expect(runs.listVerifyResults('r1').map((r) => [r.profile, r.result])).toEqual([
+        ['web', 'pass'],
+        ['api', 'fail'],
+      ]);
+    });
+
     it('replaces a profile round when recorded again', () => {
       runs.recordVerifyResults('r1', 5, 1, 'sha1', 'web', [res('A', 'fail')]);
       runs.recordVerifyResults('r1', 5, 1, 'sha1', 'web', [res('A', 'pass')]);

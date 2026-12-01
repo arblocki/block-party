@@ -54,6 +54,7 @@ function evidenceProblem(p: string, evidenceDir: string): string | null {
       return 'does not exist';
     }
     if (st.isSymbolicLink()) return 'goes through a symlink';
+    if (cur === full && !st.isFile()) return 'is not a regular file';
   }
   try {
     const real = realpathSync(full);

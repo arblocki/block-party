@@ -146,6 +146,14 @@ describe('createHeadlessClaude', () => {
     const a = withMcp.calls[0]!.args;
     const i = a.indexOf('--mcp-config');
     expect(a.slice(i, i + 3)).toEqual(['--mcp-config', '/m.json', '--strict-mcp-config']);
+    expect(a).not.toContain('--setting-sources');
+    const qa = make({ stdout: init + result() });
+    await qa.adapter.start({ ...input, role: 'qa' });
+    const q = qa.calls[0]!.args;
+    expect(q.slice(q.indexOf('--setting-sources'), q.indexOf('--setting-sources') + 2)).toEqual([
+      '--setting-sources',
+      '',
+    ]);
     const without = make({ stdout: init + result() });
     await without.adapter.start(input);
     expect(without.calls[0]!.args).not.toContain('--mcp-config');
