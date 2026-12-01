@@ -27,7 +27,7 @@ import {
   UnknownProjectError,
   type RunManager,
 } from './run-manager.js';
-import { matchCriteria, normalizeCriterion } from './acceptance-match.js';
+import { matchCriteria, normalizeCriterion } from '../core/acceptance-match.js';
 import { parseBody } from './state.js';
 
 export interface RunsApiDeps {

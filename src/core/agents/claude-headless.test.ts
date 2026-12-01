@@ -140,6 +140,18 @@ describe('createHeadlessClaude', () => {
     expect(c.env?.KEEP_ME).toBe('y');
   });
 
+  it('passes --mcp-config and --strict-mcp-config only when mcpConfigPath is set', async () => {
+    const withMcp = make({ stdout: init + result() });
+    await withMcp.adapter.start({ ...input, mcpConfigPath: '/m.json' });
+    const a = withMcp.calls[0]!.args;
+    const i = a.indexOf('--mcp-config');
+    expect(a.slice(i, i + 3)).toEqual(['--mcp-config', '/m.json', '--strict-mcp-config']);
+    const without = make({ stdout: init + result() });
+    await without.adapter.start(input);
+    expect(without.calls[0]!.args).not.toContain('--mcp-config');
+    expect(without.calls[0]!.args).not.toContain('--strict-mcp-config');
+  });
+
   it('send resumes with flags repeated and a new stream file', async () => {
     const { adapter, calls } = make({ stdout: init + result() });
     const { session } = await adapter.start(input);

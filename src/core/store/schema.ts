@@ -265,4 +265,22 @@ export const MIGRATIONS: readonly string[] = [
     updated_at TEXT NOT NULL
   );
   `,
+  `
+  -- What the QA agent found per acceptance criterion in a verify round, pinned to the commit
+  -- it tested. \`evidence\` is a JSON array of paths relative to the round's evidence directory.
+  CREATE TABLE verify_results (
+    id           INTEGER PRIMARY KEY,
+    run_id       TEXT NOT NULL,
+    stage_id     INTEGER NOT NULL,
+    round        INTEGER NOT NULL,
+    verified_sha TEXT NOT NULL,
+    profile      TEXT NOT NULL,
+    position     INTEGER NOT NULL,
+    criterion    TEXT NOT NULL,
+    result       TEXT NOT NULL CHECK (result IN ('pass', 'fail', 'unverified')),
+    evidence     TEXT NOT NULL,
+    note         TEXT
+  );
+  CREATE INDEX verify_results_by_run ON verify_results (run_id, round);
+  `,
 ];
