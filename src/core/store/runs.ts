@@ -169,6 +169,23 @@ export interface PlanInput {
   feedback?: string | null;
 }
 
+/** One acceptance criterion's result from a verify round (see `verify_results`). */
+export interface VerifyResultRow {
+  runId: string;
+  stageId: number;
+  round: number;
+  /** The commit the QA agent tested. */
+  verifiedSha: string;
+  profile: string;
+  /** The criterion's place in the plan. */
+  position: number;
+  criterion: string;
+  result: 'pass' | 'fail' | 'unverified';
+  /** Paths relative to the round's evidence directory. */
+  evidence: string[];
+  note: string | null;
+}
+
 export type FindingTriage = 'auto_fix' | 'ask' | 'record';
 export type FindingStatus = 'open' | 'fixed' | 'disputed' | 'deferred' | 'wont_fix' | 'skipped';
 
@@ -366,6 +383,21 @@ export interface RunStore {
   setFindingStatus(runId: string, key: string, status: FindingStatus, note: string | null): boolean;
   /** By round, then in the reviewer's order. */
   listFindings(runId: string): FindingRow[];
+
+  /**
+   * Stores one profile's results of a verify round, replacing that profile's earlier rows of
+   * the round. Results are stored in the order given (`position` is the index).
+   */
+  recordVerifyResults(
+    runId: string,
+    stageId: number,
+    round: number,
+    sha: string,
+    profile: string,
+    results: readonly Pick<VerifyResultRow, 'criterion' | 'result' | 'evidence' | 'note'>[],
+  ): void;
+  /** By round, then profile (in the order they were recorded), then criterion position. */
+  listVerifyResults(runId: string): VerifyResultRow[];
 
   /** Stores a plan version; throws if the run already has that version. */
   addPlanVersion(input: PlanInput): PlanRow;
@@ -784,6 +816,29 @@ export function createRunStore(db: Database.Database): RunStore {
     'SELECT * FROM review_findings WHERE run_id = ? ORDER BY round, id',
   );
 
+  const deleteVerify = db.prepare(
+    'DELETE FROM verify_results WHERE run_id = ? AND round = ? AND profile = ?',
+  );
+  const insertVerify = db.prepare(`
+    INSERT INTO verify_results
+      (run_id, stage_id, round, verified_sha, profile, position, criterion, result, evidence, note)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`);
+  const verifyByRun = db.prepare<
+    [string],
+    {
+      run_id: string;
+      stage_id: number;
+      round: number;
+      verified_sha: string;
+      profile: string;
+      position: number;
+      criterion: string;
+      result: VerifyResultRow['result'];
+      evidence: string;
+      note: string | null;
+    }
+  >('SELECT * FROM verify_results WHERE run_id = ? ORDER BY round, id');
+
   const insertDecision = db.prepare(`
     INSERT INTO decisions (run_id, kind, status, title, body, attach, created_at, options_json)
     VALUES (?, ?, 'open', ?, ?, ?, ?, ?)`);
@@ -1173,6 +1228,40 @@ export function createRunStore(db: Database.Database): RunStore {
     },
     listFindings(runId) {
       return findingsByRun.all(runId).map(toFinding);
+    },
+
+    recordVerifyResults(runId, stageId, round, sha, profile, results) {
+      db.transaction(() => {
+        deleteVerify.run(runId, round, profile);
+        results.forEach((r, position) => {
+          insertVerify.run(
+            runId,
+            stageId,
+            round,
+            sha,
+            profile,
+            position,
+            r.criterion,
+            r.result,
+            JSON.stringify(r.evidence),
+            r.note,
+          );
+        });
+      })();
+    },
+    listVerifyResults(runId) {
+      return verifyByRun.all(runId).map((r) => ({
+        runId: r.run_id,
+        stageId: r.stage_id,
+        round: r.round,
+        verifiedSha: r.verified_sha,
+        profile: r.profile,
+        position: r.position,
+        criterion: r.criterion,
+        result: r.result,
+        evidence: JSON.parse(r.evidence) as string[],
+        note: r.note,
+      }));
     },
 
     addPlanVersion(input) {

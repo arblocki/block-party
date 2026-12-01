@@ -1,0 +1,39 @@
+import type { EnvironmentHandle } from './environment.js';
+import type { VerifyProfile } from './config.js';
+
+export type DriverName = 'browser' | 'mcp-client' | 'sql' | 'shell';
+
+export interface DriverContext {
+  env: EnvironmentHandle;
+  profile: VerifyProfile;
+  worktree: string;
+  evidenceDir: string;
+}
+
+export interface McpServerSpec {
+  command: string;
+  args: string[];
+  env?: Record<string, string>;
+}
+
+export interface Driver {
+  name: DriverName;
+  /** The MCP server to give the agent (keyed by `name` in the MCP config), or null. */
+  mcpServer(ctx: DriverContext): McpServerSpec | null;
+  /** Permission rules the QA agent needs for this driver, e.g. `mcp__browser__*`. */
+  allowedTools(ctx: DriverContext): string[];
+  /** One paragraph for the prompt: what the tools are for and when to prefer them. */
+  promptHint(ctx: DriverContext): string;
+}
+
+export type DriverRegistry = Partial<Record<DriverName, Driver>>;
+
+/** The drivers block-party ships; later tasks add them. */
+export function defaultDrivers(): DriverRegistry {
+  return {};
+}
+
+/** The MCP server name of a driver: `mcp-client` becomes `mcp_client` (rules read `mcp__mcp_client__*`). */
+export function mcpServerName(name: DriverName): string {
+  return name.replace(/-/g, '_');
+}

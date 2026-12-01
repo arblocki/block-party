@@ -8,7 +8,7 @@ export interface ImplementerSession {
 export interface ImplementerStartInput {
   runId: string;
   /** Which agent this is: names its pane and saved output apart (default `impl`). */
-  role?: 'impl' | 'plan';
+  role?: 'impl' | 'plan' | 'qa';
   cwd: string;
   runDir: string;
   prompt: string;
@@ -22,6 +22,8 @@ export interface ImplementerStartInput {
   disallowedTools: string[];
   timeoutMs: number;
   signal?: AbortSignal;
+  /** Headless only: an MCP config file; passed with `--strict-mcp-config` so only it applies. */
+  mcpConfigPath?: string;
   /** Called as soon as the session exists (pane opened / process spawned), before the turn ends. */
   onSession?: (session: ImplementerSession) => void;
   /**

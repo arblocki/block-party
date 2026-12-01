@@ -588,6 +588,52 @@ describe('run store', () => {
     });
   });
 
+  describe('verify results', () => {
+    beforeEach(() => {
+      runs.createRun(runInput(projectId));
+    });
+    const res = (
+      criterion: string,
+      result: 'pass' | 'fail' | 'unverified',
+      evidence: string[] = [],
+    ) => ({
+      criterion,
+      result,
+      evidence,
+      note: result === 'pass' ? null : 'why',
+    });
+
+    it('round-trips, ordered by round, profile order and position', () => {
+      runs.recordVerifyResults('r1', 7, 2, 'sha2', 'web', [res('A', 'pass', ['a.png'])]);
+      runs.recordVerifyResults('r1', 5, 1, 'sha1', 'web', [
+        res('A', 'fail'),
+        res('B', 'unverified'),
+      ]);
+      runs.recordVerifyResults('r1', 5, 1, 'sha1', 'api', [res('A', 'pass')]);
+      const rows = runs.listVerifyResults('r1');
+      expect(rows.map((r) => [r.round, r.profile, r.position, r.criterion])).toEqual([
+        [1, 'web', 0, 'A'],
+        [1, 'web', 1, 'B'],
+        [1, 'api', 0, 'A'],
+        [2, 'web', 0, 'A'],
+      ]);
+      expect(rows[0]).toMatchObject({
+        runId: 'r1',
+        stageId: 5,
+        verifiedSha: 'sha1',
+        result: 'fail',
+      });
+      expect(rows[3]).toMatchObject({ evidence: ['a.png'], note: null });
+      expect(runs.listVerifyResults('other')).toEqual([]);
+    });
+
+    it('replaces a profile round when recorded again', () => {
+      runs.recordVerifyResults('r1', 5, 1, 'sha1', 'web', [res('A', 'fail')]);
+      runs.recordVerifyResults('r1', 5, 1, 'sha1', 'web', [res('A', 'pass')]);
+      expect(runs.listVerifyResults('r1').map((r) => r.result)).toEqual(['pass']);
+    });
+  });
+
   describe('findings', () => {
     const f = (id: string, over: Record<string, unknown> = {}) => ({
       id,

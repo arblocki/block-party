@@ -51,7 +51,7 @@ interface SessionState {
   runDir: string;
   eventsPath: string;
   resumes: number;
-  role: 'impl' | 'plan';
+  role: 'impl' | 'plan' | 'qa';
   /** False when `pane` is a placeholder (session recovered by a fresh adapter, pane not found). */
   known?: boolean;
 }
@@ -156,7 +156,7 @@ export function createPaneClaude(opts: PaneClaudeOptions): ImplementerAdapter {
    */
   async function findNewestPane(
     runId: string,
-    role: 'impl' | 'plan',
+    role: 'impl' | 'plan' | 'qa',
     cwd: string,
   ): Promise<PaneRef | undefined> {
     try {
@@ -177,7 +177,7 @@ export function createPaneClaude(opts: PaneClaudeOptions): ImplementerAdapter {
   }
 
   /** The highest `rN` among the run's open panes of this role (1 when there are none). */
-  async function takenResumes(runId: string, role: 'impl' | 'plan'): Promise<number> {
+  async function takenResumes(runId: string, role: 'impl' | 'plan' | 'qa'): Promise<number> {
     let max = 1;
     try {
       const prefix = `bp-${runId}-${role}-r`;
@@ -196,7 +196,7 @@ export function createPaneClaude(opts: PaneClaudeOptions): ImplementerAdapter {
   async function locatePane(
     label: string,
     runId: string,
-    role: 'impl' | 'plan',
+    role: 'impl' | 'plan' | 'qa',
     cwd: string,
   ): Promise<PaneRef | undefined> {
     const exact = await findPane(label, cwd);

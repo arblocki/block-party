@@ -79,6 +79,7 @@ export function createHeadlessClaude(opts: HeadlessClaudeOptions = {}): Implemen
       input.agentsPath,
       '--add-dir',
       input.runDir,
+      ...(input.mcpConfigPath ? ['--mcp-config', input.mcpConfigPath, '--strict-mcp-config'] : []),
       ...(input.allowedTools.length ? ['--allowedTools', ...input.allowedTools] : []),
       ...(input.disallowedTools.length ? ['--disallowedTools', ...input.disallowedTools] : []),
     ];
