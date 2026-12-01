@@ -819,10 +819,17 @@ export function createRunStore(db: Database.Database): RunStore {
   const deleteVerify = db.prepare(
     'DELETE FROM verify_results WHERE run_id = ? AND round = ? AND profile = ?',
   );
+  const profilePos = db.prepare<[string, number, string], { p: number | null }>(
+    'SELECT min(profile_pos) AS p FROM verify_results WHERE run_id = ? AND round = ? AND profile = ?',
+  );
+  const nextProfilePos = db.prepare<[string, number], { p: number }>(
+    'SELECT coalesce(max(profile_pos), -1) + 1 AS p FROM verify_results WHERE run_id = ? AND round = ?',
+  );
   const insertVerify = db.prepare(`
     INSERT INTO verify_results
-      (run_id, stage_id, round, verified_sha, profile, position, criterion, result, evidence, note)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`);
+      (run_id, stage_id, round, verified_sha, profile, profile_pos, position, criterion, result,
+       evidence, note)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`);
   const verifyByRun = db.prepare<
     [string],
     {
@@ -837,7 +844,7 @@ export function createRunStore(db: Database.Database): RunStore {
       evidence: string;
       note: string | null;
     }
-  >('SELECT * FROM verify_results WHERE run_id = ? ORDER BY round, id');
+  >('SELECT * FROM verify_results WHERE run_id = ? ORDER BY round, profile_pos, position');
 
   const insertDecision = db.prepare(`
     INSERT INTO decisions (run_id, kind, status, title, body, attach, created_at, options_json)
@@ -1232,6 +1239,8 @@ export function createRunStore(db: Database.Database): RunStore {
 
     recordVerifyResults(runId, stageId, round, sha, profile, results) {
       db.transaction(() => {
+        // A profile recorded again keeps its place among the round's profiles.
+        const pos = profilePos.get(runId, round, profile)?.p ?? nextProfilePos.get(runId, round)!.p;
         deleteVerify.run(runId, round, profile);
         results.forEach((r, position) => {
           insertVerify.run(
@@ -1240,6 +1249,7 @@ export function createRunStore(db: Database.Database): RunStore {
             round,
             sha,
             profile,
+            pos,
             position,
             r.criterion,
             r.result,

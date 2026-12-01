@@ -1,7 +1,12 @@
-import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
-import { join } from 'node:path';
-import { buildSettings, hookArgv } from '../agents/claude-config.js';
-import type { ImplementerAdapter, ImplementerSession } from '../agents/types.js';
+import { mkdir, readFile, readdir, rm, writeFile } from 'node:fs/promises';
+import { dirname, join } from 'node:path';
+import {
+  SANDBOX_DENY_READ,
+  buildSettings,
+  hookArgv,
+  protectedRunFiles,
+} from '../agents/claude-config.js';
+import type { ImplementerAdapter, ImplementerSession, TurnOutcome } from '../agents/types.js';
 import type { VerifyProfile } from './config.js';
 import { mcpServerName, type Driver, type DriverContext, type DriverRegistry } from './drivers.js';
 import type { EnvironmentHandle } from './environment.js';
@@ -58,18 +63,28 @@ export function qaPermissions(
       `Read(${absoluteRule(worktree)}/**)`,
       'Glob',
       'Grep',
+      // `Edit` rules govern every file-writing tool; `Write` is listed too, as the planner does.
       `Write(${absoluteRule(join(dir, 'evidence'))}/**)`,
       `Write(${absoluteRule(join(dir, 'verify.json'))})`,
+      `Edit(${absoluteRule(join(dir, 'evidence'))}/**)`,
+      `Edit(${absoluteRule(join(dir, 'verify.json'))})`,
     ]),
   ];
   // A deny beats an allow and `Edit` would also cover the Write tool, so edits are denied by
   // location: the project, and the files the pipeline wrote for this session. Anything not
   // allowed above is refused outright under permission mode `dontAsk`.
-  const denied = [
+  const denied: string[] = [
     `Edit(${absoluteRule(worktree)}/**)`,
     ...['mcp.json', 'settings.json', 'agents.json', 'prompt.md', 'events.jsonl'].map(
       (f) => `Edit(${absoluteRule(join(dir, f))})`,
     ),
+    `Edit(${absoluteRule(join(worktree, '.claude'))}/**)`,
+    // The run directory is `<runDir>/verify/round-N/<profile>/`: the pipeline's own files.
+    ...protectedRunFiles(dirname(dirname(dirname(dir)))),
+    ...SANDBOX_DENY_READ.flatMap((d) => {
+      const g = `${d}/**`;
+      return [`Read(${g})`, `Grep(${g})`, `Glob(${g})`];
+    }),
     'NotebookEdit',
     'WebFetch',
     'WebSearch',
@@ -93,10 +108,22 @@ export async function runQaAgent(o: RunQaOptions): Promise<QaOutcome> {
   }
 
   const evidenceDir = join(o.dir, 'evidence');
+  const ctx0: DriverContext = { env: o.env, profile: o.profile, worktree: o.worktree, evidenceDir };
+  for (const d of drivers) {
+    for (const r of d.allowedTools(ctx0)) {
+      if (r === 'Bash' || r === 'Bash(*)' || (r.startsWith('Bash(') && r.startsWith('Bash(*'))) {
+        throw new Error(`Driver "${d.name}" allows too much of Bash: ${r}`);
+      }
+    }
+  }
   const reportPath = join(o.dir, 'verify.json');
   const ctx: DriverContext = { env: o.env, profile: o.profile, worktree: o.worktree, evidenceDir };
   await mkdir(evidenceDir, { recursive: true });
   await rm(reportPath, { force: true });
+  // Evidence of an earlier round or commit must not pass for this one's.
+  for (const f of await readdir(evidenceDir)) {
+    await rm(join(evidenceDir, f), { recursive: true, force: true });
+  }
 
   const mcpServers: Record<string, unknown> = {};
   for (const d of drivers) {
@@ -136,8 +163,9 @@ export async function runQaAgent(o: RunQaOptions): Promise<QaOutcome> {
   ]);
 
   let session: ImplementerSession | undefined;
+  let outcome: TurnOutcome;
   try {
-    const { session: s, outcome } = await o.adapter.start({
+    const r = await o.adapter.start({
       runId: o.runId,
       role: 'qa',
       cwd: o.worktree,
@@ -158,14 +186,21 @@ export async function runQaAgent(o: RunQaOptions): Promise<QaOutcome> {
         session = x;
       },
     });
-    session = s;
-
-    let text: string | null = null;
-    try {
-      text = await readFile(reportPath, 'utf8');
-    } catch {
-      text = null;
+    session = r.session;
+    outcome = r.outcome;
+  } finally {
+    // Stop first: nothing may write the report or evidence while it is read.
+    if (session) {
+      try {
+        await o.adapter.stop(session, { force: true, runDir: o.dir, eventsPath });
+      } catch {
+        // The session is gone either way; do not hide the outcome.
+      }
     }
+  }
+
+  {
+    const text = await readFile(reportPath, 'utf8').catch(() => null);
     if (text === null) {
       if (outcome.kind === 'timeout') {
         throw new QaError('timeout', `The tester did not finish within ${o.timeoutMs} ms.`);
@@ -194,13 +229,5 @@ export async function runQaAgent(o: RunQaOptions): Promise<QaOutcome> {
       problems: jsonProblem ? [jsonProblem, ...n.problems] : n.problems,
       reportPath,
     };
-  } finally {
-    if (session) {
-      try {
-        await o.adapter.stop(session, { force: true, runDir: o.dir, eventsPath });
-      } catch {
-        // The session is gone either way; do not hide the outcome.
-      }
-    }
   }
 }

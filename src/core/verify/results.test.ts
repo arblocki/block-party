@@ -10,6 +10,7 @@ beforeEach(() => {
   root = mkdtempSync(join(tmpdir(), 'bp-results-'));
   ev = join(root, 'evidence');
   mkdirSync(ev);
+  mkdirSync(join(ev, 'subdir'));
   writeFileSync(join(ev, 'a.png'), 'x');
 });
 afterEach(() => rmSync(root, { recursive: true, force: true }));
@@ -79,6 +80,7 @@ describe('normalizeResults', () => {
             'missing.png',
             'link.txt',
             'linkdir/f.txt',
+            'subdir',
             'a.png',
             'a.png',
           ],
@@ -88,7 +90,7 @@ describe('normalizeResults', () => {
       ev,
     );
     expect(out.results[0]!.evidence).toEqual(['a.png']);
-    expect(out.problems).toHaveLength(5);
+    expect(out.problems).toHaveLength(6);
   });
 
   it('keeps a pass without evidence but notes it', () => {

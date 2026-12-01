@@ -275,6 +275,7 @@ export const MIGRATIONS: readonly string[] = [
     round        INTEGER NOT NULL,
     verified_sha TEXT NOT NULL,
     profile      TEXT NOT NULL,
+    profile_pos  INTEGER NOT NULL,
     position     INTEGER NOT NULL,
     criterion    TEXT NOT NULL,
     result       TEXT NOT NULL CHECK (result IN ('pass', 'fail', 'unverified')),

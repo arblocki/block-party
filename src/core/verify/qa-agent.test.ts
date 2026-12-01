@@ -1,6 +1,6 @@
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ImplementerAdapter, ImplementerStartInput, TurnOutcome } from '../agents/types.js';
 import type { VerifyProfile } from './config.js';
@@ -112,10 +112,25 @@ describe('runQaAgent', () => {
         'Grep',
         `Write(/${join(dir, 'evidence')}/**)`,
         `Write(/${join(dir, 'verify.json')})`,
+        `Edit(/${join(dir, 'evidence')}/**)`,
+        `Edit(/${join(dir, 'verify.json')})`,
       ]),
     );
     expect(i.disallowedTools).toEqual(
-      expect.arrayContaining(['Bash', 'WebFetch', 'WebSearch', 'Edit(//wt/**)']),
+      expect.arrayContaining([
+        'Bash',
+        'WebFetch',
+        'WebSearch',
+        'Edit(//wt/**)',
+        'Edit(//wt/.claude/**)',
+        'Read(~/.ssh/**)',
+        'Grep(~/.aws/**)',
+        'Glob(~/.config/gh/**)',
+      ]),
+    );
+    // The run directory is three levels above the profile directory.
+    expect(i.disallowedTools).toContain(
+      `Edit(/${join(dirname(dirname(dirname(dir))), 'run.json')})`,
     );
     expect(i.permissionMode).toBe('dontAsk');
     expect(i.prompt).toContain('1. Login works');
@@ -148,6 +163,35 @@ describe('runQaAgent', () => {
     await runQaAgent(opts(a, { profile: profile(['shell']), drivers: { shell } }));
     expect(a.starts[0]!.disallowedTools).not.toContain('Bash');
     expect(JSON.parse(readFileSync(join(dir, 'mcp.json'), 'utf8'))).toEqual({ mcpServers: {} });
+  });
+
+  it('rejects drivers that allow all of Bash', async () => {
+    for (const rule of ['Bash', 'Bash(*)', 'Bash(* foo)']) {
+      const d: Driver = { ...fakeDriver, allowedTools: () => [rule] };
+      const a = adapter(() => ({ kind: 'report' }));
+      await expect(runQaAgent(opts(a, { drivers: { browser: d } }))).rejects.toThrow(/Bash/);
+      expect(a.starts).toHaveLength(0);
+    }
+  });
+
+  it('empties stale evidence and stops the session before reading the report', async () => {
+    mkdirSync(join(dir, 'evidence'), { recursive: true });
+    writeFileSync(join(dir, 'evidence', 'old.png'), 'x');
+    const order: string[] = [];
+    const a = adapter((i) => {
+      order.push('turn');
+      writeReport(i, {
+        summary: '',
+        criteria: [{ criterion: 'Login works', result: 'pass', evidence: ['old.png'] }],
+      });
+      return { kind: 'report' };
+    });
+    a.stop.mockImplementation(async () => {
+      order.push('stop');
+    });
+    const out = await runQaAgent(opts(a));
+    expect(order).toEqual(['turn', 'stop']);
+    expect(out.results[0]!.evidence).toEqual([]);
   });
 
   it('throws driver_missing before starting anything', async () => {
