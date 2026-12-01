@@ -73,6 +73,11 @@ describe('resolveVerifyConfig', () => {
       { profiles: [{ ...web, environment: { ready: { log: 'a', tcp: true } } }] },
       'profiles.0.environment.ready',
     ],
+    [
+      'invalid ready.log regex',
+      { profiles: [{ ...web, environment: { ready: { log: '(' } } }] },
+      'profiles.0.environment.ready',
+    ],
     ['empty when', { profiles: [{ ...web, when: [] }] }, 'profiles.0.when'],
   ])('rejects %s and names the field', (_n, input, path) => {
     expect(() => resolveVerifyConfig(input)).toThrow(path);

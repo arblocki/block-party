@@ -1,10 +1,20 @@
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync, existsSync } from 'node:fs';
+import { spawn } from 'node:child_process';
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { resolveVerifyConfig, type VerifyProfile } from './config.js';
 import {
   EnvironmentError,
+  killStaleEnvironment,
   startEnvironment,
   withEnvironment,
   type DatabaseProvider,
@@ -26,6 +36,15 @@ afterEach(() => {
   for (const pid of spawnedPids.splice(0)) {
     try {
       process.kill(pid, 'SIGKILL');
+    } catch {
+      /* already gone */
+    }
+  }
+  // Whatever a failed assertion left running: kill every recorded process group.
+  for (const f of readdirSync(root, { recursive: true, encoding: 'utf8' })) {
+    if (!f.endsWith('env.pid')) continue;
+    try {
+      process.kill(-Number(readFileSync(join(root, f), 'utf8')), 'SIGKILL');
     } catch {
       /* already gone */
     }
@@ -441,5 +460,114 @@ describe('database', () => {
     await expect(startEnvironment(opts(profile({ database: db })))).rejects.toBeInstanceOf(
       EnvironmentError,
     );
+  });
+});
+
+describe('review fixes', () => {
+  it('abort during database.create throws the signal reason', async () => {
+    const ac = new AbortController();
+    const reason = new Error('cancelled');
+    const database: DatabaseProvider = {
+      create: (o) =>
+        new Promise((_res, rej) => {
+          o.signal?.addEventListener('abort', () => rej(new Error('create aborted')));
+          setTimeout(() => ac.abort(reason), 20);
+        }),
+    };
+    await expect(
+      startEnvironment(
+        opts(profile({ database: { engine: 'postgres' } }), { database, signal: ac.signal }),
+      ),
+    ).rejects.toBe(reason);
+  });
+
+  it('a process that exits just before the 1 s mark is not ready', async () => {
+    const start = script('s.js', `setTimeout(()=>process.exit(1), 940)`);
+    await expect(startEnvironment(opts(profile({ start })))).rejects.toThrow(/exited before/);
+  });
+
+  it('leaves shell ${VAR} alone and still expands {port}', async () => {
+    const start = `echo "p=\${PORT} q={port}"; sleep 30`;
+    await withEnvironment(
+      opts(profile({ start, ready: { log: '^p=\\d+ q=\\d+$' } })),
+      async (h) => {
+        const line = readFileSync(h.logPath, 'utf8').split('\n')[0];
+        expect(line).toBe(`p=${h.vars.port} q=${h.vars.port}`);
+      },
+    );
+  });
+
+  it('ready.log sees an unterminated prompt and ignores \\r', async () => {
+    const start = script('s.js', `process.stdout.write('ready> \\r'); setInterval(()=>{},1000)`);
+    await withEnvironment(opts(profile({ start, ready: { log: '^ready> $' } })), async () => {});
+  });
+
+  it('ready.log matches across split chunks', async () => {
+    const start = script(
+      's.js',
+      `process.stdout.write('lis'); setTimeout(()=>process.stdout.write('tening\\n'),150); setInterval(()=>{},1000)`,
+    );
+    await withEnvironment(opts(profile({ start, ready: { log: '^listening$' } })), async () => {});
+  });
+
+  it('withEnvironment keeps the callback error when stop also fails', async () => {
+    const database: DatabaseProvider = {
+      create: async () => ({
+        url: 'postgres://x',
+        stop: async () => {
+          throw new Error('stop failed');
+        },
+      }),
+    };
+    await expect(
+      withEnvironment(
+        opts(profile({ database: { engine: 'postgres' } }), { database }),
+        async () => {
+          throw new Error('fn failed');
+        },
+      ),
+    ).rejects.toThrow('fn failed');
+  });
+
+  it('tmpDir starts empty', async () => {
+    const dir = join(root, 'verify', 'round-1', 'p');
+    mkdirSync(join(dir, 'tmp'), { recursive: true });
+    writeFileSync(join(dir, 'tmp', 'old.txt'), 'x');
+    await withEnvironment(opts(profile({})), async (h) => {
+      expect(readdirSync(h.vars.tmpDir!)).toEqual([]);
+    });
+  });
+
+  it('writes env.pid while running and removes it on stop', async () => {
+    const start = script('s.js', `setInterval(()=>{},1000)`);
+    const o = opts(profile({ start, ready: { log: 'never' }, timeoutMs: 300 }));
+    await expect(startEnvironment(o)).rejects.toBeInstanceOf(EnvironmentError);
+    expect(existsSync(join(o.dir, 'env.pid'))).toBe(false);
+    const ok = opts(profile({ start }));
+    await withEnvironment(ok, async () => {
+      const pid = Number(readFileSync(join(ok.dir, 'env.pid'), 'utf8'));
+      expect(alive(pid)).toBe(true);
+    });
+    expect(existsSync(join(ok.dir, 'env.pid'))).toBe(false);
+  });
+
+  it('killStaleEnvironment kills a group left by a dead server, grandchild included', async () => {
+    const dir = join(root, 'stale');
+    mkdirSync(dir);
+    expect(await killStaleEnvironment(dir, 300)).toBe(false);
+    const pidFile = join(root, 'gc.pid');
+    const leader = spawn(process.execPath, ['-e', GRANDCHILD], {
+      detached: true,
+      stdio: 'ignore',
+      env: { ...process.env, PIDFILE: pidFile, DEAF: '1' },
+    });
+    leader.unref();
+    spawnedPids.push(leader.pid!);
+    writeFileSync(join(dir, 'env.pid'), String(leader.pid));
+    const gc = await grandchildPid(pidFile);
+    expect(await killStaleEnvironment(dir, 300)).toBe(true);
+    await waitFor(() => !alive(gc) && !alive(leader.pid!), 2000);
+    expect(existsSync(join(dir, 'env.pid'))).toBe(false);
+    expect(await killStaleEnvironment(dir, 300)).toBe(false);
   });
 });
