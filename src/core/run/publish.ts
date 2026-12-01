@@ -53,7 +53,11 @@ export function neutraliseMentions(text: string): string {
 
 /** Stops agent text from rendering as HTML, a link or a remote image. */
 function noMarkup(text: string): string {
-  return text.replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/\[/g, '\\[');
+  return text
+    .replace(/\\/g, '\\\\')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/\[/g, '\\[');
 }
 
 /** Agent text for a table cell: neutralised, single line, `|` escaped. */

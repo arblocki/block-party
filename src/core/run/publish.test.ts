@@ -566,6 +566,17 @@ describe('renderPrBody', () => {
       expect(md).not.toContain('<img');
       expect(md).not.toMatch(/(?<!\\)\[/);
       expect(md).toContain('&lt;img src=x&gt;');
+      const slash = withVerify({
+        sha: SHA,
+        profiles: [
+          {
+            profile: 'web',
+            results: [{ criterion: 'x', result: 'pass', note: '\\[x](http://evil)' }],
+          },
+        ],
+      });
+      // The backslash is itself escaped, so the bracket stays escaped too.
+      expect(slash).toContain('\\\\\\[x](http://evil)');
     });
 
     it('heads each table when several test setups ran', () => {

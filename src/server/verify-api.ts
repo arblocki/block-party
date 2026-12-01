@@ -98,7 +98,8 @@ export function registerVerifyApi(
     if (path.split(/[\\/]/).some((s) => s === '..')) return bad(c, 400, 'invalid path');
     try {
       // Every directory on the way must be a real one: no link in verify/, round, profile or evidence.
-      const verifyRoot = realpathSync(join(run.runDir, 'verify'));
+      const verifyRoot = join(realpathSync(run.runDir), 'verify');
+      if (realpathSync(verifyRoot) !== verifyRoot) return bad(c, 403, 'not a regular file');
       const base = realpathSync(join(verifyRoot, `round-${roundRaw}`, profile, 'evidence'));
       if (base !== join(verifyRoot, `round-${roundRaw}`, profile, 'evidence')) {
         return bad(c, 403, 'not a regular file');
@@ -112,7 +113,7 @@ export function registerVerifyApi(
       try {
         // O_NOFOLLOW refuses a link as the file itself; the fd is then checked and read, so the
         // file cannot change between the check and the read.
-        fd = openSync(wanted, constants.O_RDONLY | constants.O_NOFOLLOW);
+        fd = openSync(wanted, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
       } catch (e) {
         if ((e as NodeJS.ErrnoException).code === 'ELOOP') return bad(c, 403, 'not a regular file');
         throw e;
