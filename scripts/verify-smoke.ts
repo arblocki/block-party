@@ -62,9 +62,21 @@ await withEnvironment({ runId: 'smoke', profile, worktree: repo, dir }, async (e
   );
   try {
     const tools = (await client.listTools()).tools.map((t) => t.name);
-    console.log('tools:', tools.length, tools.slice(0, 6).join(', '), '…');
     const text = (r: unknown) =>
-      JSON.stringify((r as { content: unknown[] }).content).slice(0, 400);
+      (typeof r === 'string' ? r : JSON.stringify((r as { content: unknown[] }).content)).slice(
+        0,
+        400,
+      );
+    console.log('run_code_unsafe listed:', tools.includes('browser_run_code_unsafe'));
+    console.log(
+      'run_code_unsafe call:',
+      text(
+        await client
+          .callTool({ name: 'browser_run_code_unsafe', arguments: { code: '1' } })
+          .catch((e: Error) => e.message),
+      ),
+    );
+    console.log('tools:', tools.length, tools.slice(0, 6).join(', '), '…');
     console.log(
       'navigate:',
       text(await client.callTool({ name: 'browser_navigate', arguments: { url: env.url! } })),
@@ -78,13 +90,28 @@ await withEnvironment({ runId: 'smoke', profile, worktree: repo, dir }, async (e
       text(
         await client.callTool({
           name: 'browser_take_screenshot',
-          arguments: { filename: join(outDir, 'home.png') },
+          arguments: { filename: 'home.png' },
         }),
       ),
     );
     console.log(
       'screenshot (no name):',
       text(await client.callTool({ name: 'browser_take_screenshot', arguments: {} })),
+    );
+    for (const filename of ['../../x.png', join(repo, 'smoke-escape.png')]) {
+      console.log(
+        `screenshot to ${filename}:`,
+        text(await client.callTool({ name: 'browser_take_screenshot', arguments: { filename } })),
+      );
+    }
+    console.log(
+      'user agent:',
+      text(
+        await client.callTool({
+          name: 'browser_evaluate',
+          arguments: { function: '() => navigator.userAgent' },
+        }),
+      ),
     );
     console.log(
       'other origin:',

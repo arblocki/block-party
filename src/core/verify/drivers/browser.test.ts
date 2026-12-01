@@ -30,9 +30,15 @@ describe('browser driver', () => {
   });
 
   it('starts the local Playwright MCP headless and isolated, with no npx', () => {
-    const spec = browserDriver().mcpServer(ctx('http://127.0.0.1:4010/#token=abc'))!;
+    const spec = browserDriver({ executablePath: () => '/chromium' }).mcpServer(
+      ctx('http://127.0.0.1:4010/#token=abc'),
+    )!;
     expect(spec.command).toBe(process.execPath);
-    expect(spec.args[0]).toMatch(/@playwright[/\\]mcp[/\\]cli\.js$/);
+    expect(spec.args.join(' ')).toMatch(/browser-launcher\.(js|ts)/);
+    expect(spec.args[spec.args.indexOf('/run/evidence') + 1]).toMatch(
+      /@playwright[/\\]mcp[/\\]cli\.js$/,
+    );
+    expect(argAfter(spec.args, '--executable-path')).toBe('/chromium');
     expect(JSON.stringify(spec)).not.toContain('npx');
     expect(spec.args).toEqual(expect.arrayContaining(['--headless', '--isolated']));
     expect(spec.args).toContain('--block-service-workers');
@@ -41,7 +47,9 @@ describe('browser driver', () => {
   });
 
   it('allows the origin of the url and the loopback twins of its port, never the token', () => {
-    const spec = browserDriver().mcpServer(ctx('http://127.0.0.1:4010/#token=abc'))!;
+    const spec = browserDriver({ executablePath: () => '/chromium' }).mcpServer(
+      ctx('http://127.0.0.1:4010/#token=abc'),
+    )!;
     expect(argAfter(spec.args, '--allowed-origins')).toBe(
       'http://127.0.0.1:4010;http://localhost:4010',
     );
@@ -49,13 +57,24 @@ describe('browser driver', () => {
     expect(allowedOrigins('https://app.test/x')).toEqual(['https://app.test']);
   });
 
-  it('allows only the browser tools', () => {
-    expect(browserDriver().allowedTools(ctx('http://127.0.0.1:1/'))).toEqual(['mcp__browser__*']);
+  it('allows an explicit list of browser tools, never code execution or file access', () => {
+    const d = browserDriver();
+    const rules = d.allowedTools(ctx('http://127.0.0.1:1/'));
+    expect(rules).toContain('mcp__browser__browser_navigate');
+    expect(rules).toContain('mcp__browser__browser_take_screenshot');
+    for (const r of rules) {
+      expect(r).not.toContain('*');
+      expect(r).not.toMatch(/run_code|file_upload|browser_drop/);
+    }
+    expect(d.disallowedTools!(ctx('http://127.0.0.1:1/'))).toEqual([
+      'mcp__browser__browser_run_code_unsafe',
+    ]);
   });
 
   it('tells the agent to save screenshots into the evidence dir, without the token', () => {
     const hint = browserDriver().promptHint(ctx('http://127.0.0.1:4010/#token=abc'));
     expect(hint).toContain('/run/evidence');
+    expect(hint).toContain('.png');
     expect(hint).toContain('screenshot');
     expect(hint).toContain('console');
     expect(hint).not.toContain('abc');
@@ -63,7 +82,7 @@ describe('browser driver', () => {
 
   it('explains the missing url', () => {
     try {
-      browserDriver().mcpServer(ctx(null));
+      browserDriver({ executablePath: () => '/chromium' }).mcpServer(ctx(null));
       expect.unreachable();
     } catch (e) {
       expect(e).toBeInstanceOf(QaError);

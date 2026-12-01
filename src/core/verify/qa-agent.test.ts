@@ -6,7 +6,7 @@ import type { ImplementerAdapter, ImplementerStartInput, TurnOutcome } from '../
 import type { VerifyProfile } from './config.js';
 import type { Driver, DriverRegistry } from './drivers.js';
 import type { EnvironmentHandle } from './environment.js';
-import { QaError, runQaAgent, type RunQaOptions } from './qa-agent.js';
+import { QaError, qaPermissions, runQaAgent, type RunQaOptions } from './qa-agent.js';
 
 let dir: string;
 beforeEach(() => {
@@ -243,5 +243,15 @@ describe('runQaAgent', () => {
     });
     await expect(runQaAgent(opts(a))).rejects.toThrow('boom');
     expect(a.stop).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('driver denies', () => {
+  it('merges a driver deny into the denied tools', () => {
+    const p = qaPermissions(['mcp__browser__browser_navigate'], '/wt', '/run/verify/round-1/web', [
+      'mcp__browser__browser_run_code_unsafe',
+    ]);
+    expect(p.disallowedTools).toContain('mcp__browser__browser_run_code_unsafe');
+    expect(p.allowedTools).not.toContain('mcp__browser__browser_run_code_unsafe');
   });
 });
