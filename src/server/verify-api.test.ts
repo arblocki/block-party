@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -225,6 +226,24 @@ describe('GET /api/runs/:id/verify/evidence', () => {
     symlinkSync(join(outside, 'evidence'), join(outside, 'web', 'evidence'));
     symlinkSync(outside, join(runDir, 'verify', 'round-4'));
     expect((await get(url('a.txt', '4'))).status).toBe(403);
+  });
+
+  it('refuses a verify directory that is itself a link', async () => {
+    const outside = join(root, 'outside-verify');
+    mkdirSync(join(outside, 'round-1', 'web', 'evidence'), { recursive: true });
+    writeFileSync(join(outside, 'round-1', 'web', 'evidence', 'a.txt'), 'x');
+    rmSync(join(runDir, 'verify'), { recursive: true });
+    symlinkSync(outside, join(runDir, 'verify'));
+    expect((await get(url('a.txt'))).status).toBe(403);
+  });
+
+  it('refuses a FIFO without hanging', async () => {
+    try {
+      execFileSync('mkfifo', [join(evidence, 'pipe.log')]);
+    } catch {
+      return;
+    }
+    expect((await get(url('pipe.log'))).status).toBe(403);
   });
 
   it('refuses a file over 20 MB and answers 404 for a missing one or run', async () => {
