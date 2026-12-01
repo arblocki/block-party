@@ -1,6 +1,6 @@
 {
   "extends": "./tsconfig.node.json",
   "compilerOptions": { "noEmit": true, "rootDir": "." },
-  "include": ["src/cli", "src/server", "src/core", "scripts", "spikes"],
+  "include": ["src/cli", "src/server", "src/core", "src/verify-drivers", "scripts", "spikes"],
   "exclude": []
 }

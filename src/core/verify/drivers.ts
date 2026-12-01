@@ -23,6 +23,8 @@ export interface Driver {
   mcpServer(ctx: DriverContext): McpServerSpec | null;
   /** Permission rules the QA agent needs for this driver, e.g. `mcp__browser__*`. */
   allowedTools(ctx: DriverContext): string[];
+  /** Rules denied even though a broader allow rule might cover them (a deny always wins). */
+  disallowedTools?(ctx: DriverContext): string[];
   /** One paragraph for the prompt: what the tools are for and when to prefer them. */
   promptHint(ctx: DriverContext): string;
   /**

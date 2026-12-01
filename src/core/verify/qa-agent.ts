@@ -10,6 +10,7 @@ import type { ImplementerAdapter, ImplementerSession, TurnOutcome } from '../age
 import type { VerifyProfile } from './config.js';
 import { mcpServerName, type Driver, type DriverContext, type DriverRegistry } from './drivers.js';
 import type { EnvironmentHandle } from './environment.js';
+import { QaError } from './errors.js';
 import { buildQaPrompt } from './prompt.js';
 import { normalizeResults, type CriterionResult } from './results.js';
 
@@ -31,21 +32,13 @@ export interface RunQaOptions {
   signal?: AbortSignal;
 }
 
+export { QaError };
+
 export interface QaOutcome {
   results: CriterionResult[];
   summary: string;
   problems: string[];
   reportPath: string;
-}
-
-export class QaError extends Error {
-  constructor(
-    readonly code: 'driver_missing' | 'agent_failed' | 'timeout',
-    message: string,
-  ) {
-    super(message);
-    this.name = 'QaError';
-  }
 }
 
 /** Claude Code's absolute-path rule form: a leading `//`. */
@@ -56,6 +49,7 @@ export function qaPermissions(
   driverRules: string[],
   worktree: string,
   dir: string,
+  driverDenies: string[] = [],
 ): { allowedTools: string[]; disallowedTools: string[] } {
   const allowedTools = [
     ...new Set([
@@ -85,6 +79,7 @@ export function qaPermissions(
       const g = `${d}/**`;
       return [`Read(${g})`, `Grep(${g})`, `Glob(${g})`];
     }),
+    ...driverDenies,
     'NotebookEdit',
     'WebFetch',
     'WebSearch',
@@ -139,6 +134,7 @@ export async function runQaAgent(o: RunQaOptions): Promise<QaOutcome> {
     drivers.flatMap((d) => d.allowedTools(ctx)),
     o.worktree,
     o.dir,
+    drivers.flatMap((d) => d.disallowedTools?.(ctx) ?? []),
   );
   const prompt = buildQaPrompt({
     criteria: o.criteria,
