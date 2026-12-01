@@ -5,6 +5,7 @@ import { createRequire } from 'node:module';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { spawnCli } from '../core/llm/spawn-cli.js';
 
 const tsx = createRequire(import.meta.url).resolve('tsx');
 const here = import.meta.dirname;
@@ -52,6 +53,63 @@ const transcript = () =>
     .split('\n');
 
 describe('mcp-client driver process', () => {
+  it.each([false, true])(
+    'kills a SIGTERM-deaf detached target and grandchild before the QA parent escalates (initialized: %s)',
+    async (initialized) => {
+      const pidFile = join(dir, 'stubborn-pids.json');
+      const ctl = new AbortController();
+      let stdout = '';
+      let pids: { target: number; child: number } | undefined;
+      const run = spawnCli({
+        command: process.execPath,
+        args: ['--import', tsx, join(here, 'fixtures/shutdown-parent.ts')],
+        cwd: dir,
+        env: {
+          PATH: process.env.PATH,
+          PID_FILE: pidFile,
+          INITIALIZE_TARGET: initialized ? '1' : '0',
+        },
+        signal: ctl.signal,
+        timeoutMs: 10000,
+        // This is the real QA launcher's default two-second TERM-to-KILL interval.
+        onStdout: (s) => {
+          stdout += s;
+        },
+      }).catch((e: unknown) => e);
+      try {
+        await vi.waitFor(
+          () => {
+            pids = JSON.parse(readFileSync(pidFile, 'utf8')) as typeof pids;
+            expect(pids?.target).toBeGreaterThan(1);
+            if (initialized) expect(stdout).toContain('CONNECTED');
+          },
+          { timeout: 5000 },
+        );
+        ctl.abort();
+        expect(await run).toMatchObject({ kind: 'aborted' });
+        expect(alive(pids!.target)).toBe(false);
+        expect(alive(pids!.child)).toBe(false);
+      } finally {
+        ctl.abort();
+        await run;
+        // A failing regression must not leave the process group it exposed running.
+        if (pids) {
+          try {
+            process.kill(-pids.target, 'SIGKILL');
+          } catch {
+            /* already gone */
+          }
+          try {
+            process.kill(pids.child, 'SIGKILL');
+          } catch {
+            /* already gone */
+          }
+        }
+      }
+    },
+    15000,
+  );
+
   it('relays to the target and keeps a transcript', async () => {
     const c = await start({ command: process.execPath, args: ['--import', tsx, echo] });
     const names = (await c.listTools()).tools.map((t) => t.name);

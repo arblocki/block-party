@@ -5,14 +5,21 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ImplementerAdapter, ImplementerStartInput, TurnOutcome } from '../agents/types.js';
 import type { VerifyProfile } from './config.js';
 import type { Driver, DriverRegistry } from './drivers.js';
-import type { EnvironmentHandle } from './environment.js';
+import { startEnvironment, type EnvironmentHandle } from './environment.js';
+import { createHeadlessClaude } from '../agents/claude-headless.js';
+import { fakeSpawn } from '../llm/fake-spawn.testutil.js';
+import { appendHookEvent } from '../agents/hook.js';
+import { runsRoot } from '../run/paths.js';
 import { QaError, qaPermissions, runQaAgent, type RunQaOptions } from './qa-agent.js';
 
 let dir: string;
 beforeEach(() => {
   dir = mkdtempSync(join(tmpdir(), 'bp-qa-'));
 });
-afterEach(() => rmSync(dir, { recursive: true, force: true }));
+afterEach(() => {
+  vi.unstubAllEnvs();
+  rmSync(dir, { recursive: true, force: true });
+});
 
 const profile = (drivers: VerifyProfile['drivers']): VerifyProfile =>
   ({
@@ -81,6 +88,86 @@ const writeReport = (i: ImplementerStartInput, body: unknown) => {
 };
 
 describe('runQaAgent', () => {
+  it.each([false, true])(
+    'launches QA shell commands with the actual environment values (profile overrides: %s)',
+    async (overrides) => {
+      vi.stubEnv('DATABASE_URL', 'postgres://production-sentinel');
+      vi.stubEnv('GITHUB_TOKEN', 'parent-secret');
+      const orchestratorHome = join(dir, 'orchestrator');
+      const qaDir = join(orchestratorHome, 'runs', 'r1', 'verify', 'round-1', 'api');
+      vi.stubEnv('BLOCK_PARTY_HOME', orchestratorHome);
+      vi.stubEnv('BLOCK_PARTY_RUN_ID', 'r1');
+      const p = profile(['shell', 'sql']);
+      p.commands = { migrate: 'pnpm db:migrate' };
+      p.environment = {
+        start: `${JSON.stringify(process.execPath)} -e "require('fs').writeFileSync('started-env.json', JSON.stringify(process.env)); console.log('READY'); setInterval(() => {}, 1000)"`,
+        timeoutMs: 5000,
+        ready: { log: 'READY' },
+        database: { engine: 'postgres', image: 'postgres:16-alpine' },
+        env: {
+          PROFILE_PATH: '{tmpDir}/fixture',
+          BLOCK_PARTY_HOME: '{tmpDir}',
+          BLOCK_PARTY_RUN_ID: 'profile-app',
+          ...(overrides ? { PORT: '4567', DATABASE_URL: '{databaseUrl}?profile=1' } : {}),
+        },
+      };
+      const h = await startEnvironment({
+        runId: 'r1',
+        profile: p,
+        worktree: dir,
+        dir: join(dir, 'environment'),
+        database: { create: async () => ({ url: 'postgres://ephemeral', stop: async () => {} }) },
+      });
+      try {
+        const f = fakeSpawn(() => ({
+          stdout: '',
+          onRun: () => {
+            writeFileSync(join(qaDir, 'verify.json'), '{}');
+          },
+        }));
+        await runQaAgent(
+          opts(createHeadlessClaude({ spawnFn: f.spawnFn }), {
+            env: h,
+            profile: p,
+            worktree: dir,
+            dir: qaDir,
+            drivers: {
+              shell: {
+                ...fakeDriver,
+                name: 'shell',
+                allowedTools: () => ['Bash(pnpm db:migrate)'],
+              },
+              sql: { ...fakeDriver, name: 'sql' },
+            },
+          }),
+        );
+        const launched = f.calls[0]!.env!;
+        const started = JSON.parse(
+          readFileSync(join(dir, 'started-env.json'), 'utf8'),
+        ) as NodeJS.ProcessEnv;
+        expect(launched.DATABASE_URL).toBe(
+          overrides ? 'postgres://ephemeral?profile=1' : 'postgres://ephemeral',
+        );
+        for (const key of ['DATABASE_URL', 'PORT', 'PROFILE_PATH'])
+          expect(launched[key]).toBe(started[key]);
+        expect(launched.GITHUB_TOKEN).toBeUndefined();
+        expect(started.BLOCK_PARTY_HOME).toBe(h.vars.tmpDir);
+        expect(started.BLOCK_PARTY_RUN_ID).toBe('profile-app');
+        expect(launched.BLOCK_PARTY_HOME).toBe(orchestratorHome);
+        expect(launched.BLOCK_PARTY_RUN_ID).toBe('r1');
+        expect(
+          appendHookEvent({
+            eventsPath: join(qaDir, 'events.jsonl'),
+            runsRoot: runsRoot(launched),
+            stdin: '{"hook_event_name":"Stop"}',
+          }),
+        ).toBeNull();
+      } finally {
+        await h.stop();
+      }
+    },
+  );
+
   it('configures the session, reads the report and stops the session', async () => {
     const a = adapter((i) => {
       writeReport(i, {

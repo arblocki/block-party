@@ -1,8 +1,17 @@
 import { spawn } from 'node:child_process';
-import { appendFileSync, existsSync, mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
+import {
+  appendFileSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { createRequire } from 'node:module';
 import { openStore, type Store } from '../core/store/index.js';
 import type { RunInput } from '../core/store/runs.js';
 import { loadRunState, saveRunState } from '../core/run/run-state.js';
@@ -32,7 +41,10 @@ beforeEach(() => {
   }).id;
 });
 
-afterEach(() => store.close());
+afterEach(() => {
+  vi.unstubAllEnvs();
+  store.close();
+});
 
 function addRun(id: string, over: Partial<RunInput> = {}) {
   return store.runs.createRun({
@@ -96,6 +108,99 @@ const groupAlive = (pid: number): boolean => {
 };
 
 describe('reconcileRuns', () => {
+  it.each([false, true])(
+    'reclaims QA and detached target groups after owner SIGKILL, preserving live owners (live: %s)',
+    async (live) => {
+      vi.stubEnv('TZ', 'America/Chicago');
+      const root = mkdtempSync(join(tmpdir(), 'bp-reconcile-qa-'));
+      const profileDir = join(root, 'verify', 'round-1', 'api');
+      mkdirSync(profileDir, { recursive: true });
+      const pidFile = join(profileDir, 'target-pids.json');
+      const owner = spawn(
+        process.execPath,
+        [
+          '--import',
+          createRequire(import.meta.url).resolve('tsx'),
+          join(import.meta.dirname, '../verify-drivers/fixtures/crash-owner.ts'),
+        ],
+        {
+          env: { ...process.env, TZ: 'UTC', PROFILE_DIR: profileDir, PID_FILE: pidFile },
+          stdio: 'ignore',
+        },
+      );
+      let qa: number | undefined;
+      let target: { target: number; child: number } | undefined;
+      try {
+        await vi.waitFor(
+          () => {
+            qa = Number(readFileSync(join(profileDir, 'qa-fixture.pid'), 'utf8'));
+            target = JSON.parse(readFileSync(pidFile, 'utf8')) as typeof target;
+            expect(target?.target).toBeGreaterThan(1);
+          },
+          { timeout: 5000 },
+        );
+        addRun('r20260101-crashq', { stage: 'verifying', runDir: root, ownerPid: owner.pid! });
+        if (!live) {
+          const gone = new Promise<void>((r) => owner.once('exit', () => r()));
+          owner.kill('SIGKILL');
+          await gone;
+        }
+        expect(await reconcileRuns({ runs: store.runs, hostname: HOST })).toEqual(
+          live ? [] : ['r20260101-crashq'],
+        );
+        expect(groupAlive(qa!)).toBe(live);
+        expect(groupAlive(target!.target)).toBe(live);
+        expect(pidAlive(target!.child)).toBe(live);
+        expect(existsSync(join(profileDir, 'qa-process.json'))).toBe(live);
+        expect(existsSync(join(profileDir, 'mcp-target-process.json'))).toBe(live);
+      } finally {
+        owner.kill('SIGKILL');
+        for (const pid of [qa, target?.target]) {
+          if (pid) {
+            try {
+              process.kill(-pid, 'SIGKILL');
+            } catch {
+              /* already gone */
+            }
+          }
+        }
+        if (target?.child) {
+          try {
+            process.kill(target.child, 'SIGKILL');
+          } catch {
+            /* already gone */
+          }
+        }
+        rmSync(root, { recursive: true, force: true });
+      }
+    },
+    15000,
+  );
+
+  it('does not kill an unrelated process when stale QA metadata has a different identity', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'bp-reconcile-identity-'));
+    const dir = join(root, 'verify', 'round-1', 'web');
+    const pid = startFakeEnvironment(dir);
+    rmSync(join(dir, 'env.pid'));
+    writeFileSync(
+      join(dir, 'qa-process.json'),
+      JSON.stringify({ pid, identity: 'wrong-start-identity' }),
+    );
+    try {
+      addRun('r20260101-reused', { stage: 'verifying', runDir: root });
+      await reconcile();
+      expect(groupAlive(pid)).toBe(true);
+      expect(existsSync(join(dir, 'qa-process.json'))).toBe(false);
+    } finally {
+      try {
+        process.kill(-pid, 'SIGKILL');
+      } catch {
+        /* already gone */
+      }
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   it('stops the test environment a dead server left behind, and only for runs it handles', async () => {
     const root = mkdtempSync(join(tmpdir(), 'bp-reconcile-env-'));
     const deadDir = join(root, 'dead');

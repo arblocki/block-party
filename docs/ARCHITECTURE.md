@@ -653,9 +653,11 @@ Unit tests and review answer "is the code reasonable?". Verify answers "does the
 actually work when you use it?". It runs after the review loop is clean and before
 publishing, and for now it's the last automated stage.
 
-The hard requirement is that it works for **any kind of project**: a web app, an MCP server,
+The design supports **any kind of project**: a web app, an MCP server,
 a database migration, a CLI, or a desktop app like Ableton running on another machine. So
-the stage is generic, and everything project-specific lives in a **verify profile**.
+the stage is generic, and everything project-specific lives in a **verify profile**. Phase 5
+implements local browser, MCP-client, SQL and exact shell-command drivers. Remote hosts,
+structured desktop-app drivers and computer use are planned for Phase 6.
 
 **How it works:**
 
@@ -694,35 +696,34 @@ It runs against a dedicated machine or VM reached over VNC or a small agent proc
 host, never my everyday desktop session.
 
 **Verify profile** (in `.block-party.yaml`; a project can have several, chosen by which
-paths the diff touches):
+paths the diff touches; all matching profiles run in file order):
 
 ```yaml
 verify:
   profiles:
     - name: web
-      when: ["src/web/**"]
+      when: ['src/web/**']
       environment:
-        start: pnpm build && pnpm start --no-open --port 0
-        ready: { log: "listening on" , timeoutMs: 60000 }
+        start: pnpm build && node dist/cli/index.js --no-open --port {port}
+        env:
+          BLOCK_PARTY_HOME: '{tmpDir}'
+          BLOCK_PARTY_TOKEN: '{secret}'
+        url: 'http://127.0.0.1:{port}/#token={secret}'
+        ready: { http: 'http://127.0.0.1:{port}/' }
+        timeoutMs: 240000
       drivers: [browser]
-    - name: ableton
-      when: ["remote-script/**"]
-      environment:
-        host: studio-mac            # from an allowlist in global config
-        ready: { mcp: ableton, call: query_connection_status }
-      drivers: [ableton-mcp, computer-use]
   maxVerifyRounds: 2
+  model: sonnet
 ```
 
 **Output: evidence per acceptance criterion.**
 
 ```jsonc
 {
-  "reviewedSha": "9d02…",
-  "profile": "web",
+  "summary": "The run list updates; inbox testing found a problem.",
   "criteria": [
     { "criterion": "Run list shows live stage", "result": "pass",
-      "evidence": ["screens/run-list.png", "steps.md#3"] },
+      "evidence": ["screens/run-list.png", "steps.md#L3"] },
     { "criterion": "Inbox item appears on permission prompt", "result": "fail",
       "evidence": ["screens/inbox-empty.png", "console.log"], "note": "…" },
     { "criterion": "Works on Safari", "result": "unverified",
@@ -739,7 +740,16 @@ verify:
 - If the environment can't start, the stage reports `blocked` (an infrastructure problem),
   not `fail` (a code problem). The run waits in the inbox instead of making the
   implementer chase a broken setup.
-- Results are pinned to a SHA like everything else.
+- The pipeline pins results to the tested SHA and profile, independently of agent output.
+  Resume requires successful testing on the current head for every matching profile.
+- The headless QA agent starts with isolated settings and an explicit tool allowlist.
+  Browser files stay in its evidence directory, and the arbitrary Node-code tool is hidden
+  and denied. Playwright's origin filtering is best effort: redirects and WebSockets are
+  not an isolation boundary. Use only disposable local applications under test.
+- Local Postgres containers have random credentials and loopback-only ports. SQL reads are
+  limited to 200 rows, one statement per call, with bounded read/close timeouts. Database
+  credentials are passed only to that verification environment and its tools. Containers
+  and environment process groups are stopped after testing; startup reconciles leftovers.
 
 **Safety rules specific to verify:** never point a profile at production; database drivers
 refuse anything that isn't an ephemeral database created by the run; remote hosts come from
@@ -761,7 +771,7 @@ content hashes in the DB.
 | `plans` | id, run_id, version, content_hash, path, status (`draft` / `approved` / `superseded`), created_by (`me` / `agent`) |
 | `stages` | id, run_id, kind, attempt, round, state, input_json (plan_id, base/head SHA, model config), output_json, started_at, ended_at |
 | `agent_sessions` | id, stage_id, adapter, mode (`pane` / `headless`), terminal_host (`herdr` / `tmux`), pane_label, cli_session_id, pid, model, status, transcript_path |
-| `verify_results` | id, stage_id, verified_sha, profile, criterion, result (`pass` / `fail` / `unverified`), evidence_artifact_ids, note |
+| `verify_results` | id, run_id, stage_id, round, verified_sha, profile, profile_pos, position, criterion, result (`pass` / `fail` / `unverified`), evidence (relative paths as JSON), note |
 | `run_events` | id, run_id, stage_id, ts, type, payload_json (append-only) |
 | `artifacts` | id, run_id, stage_id, kind (`brief` / `report` / `check_log` / `review_raw`…), path, content_hash |
 | `check_results` | id, stage_id, name, command, head_sha, exit_code, duration_ms, log_artifact_id |
@@ -971,15 +981,25 @@ with no UI beyond the terminal, logs, and artifacts.
 
 See 5.7. Built driver by driver, in the order I need them:
 
-- [ ] Stage plumbing: verify profiles, environment start/ready/teardown, QA agent with an
+- [x] Stage plumbing: verify profiles, environment start/ready/teardown, QA agent with an
       MCP config, per-criterion results and evidence, `fail` → `e2e` findings → fix loop.
-- [ ] Browser driver (Playwright MCP) for web projects. First target: block-party itself.
-- [ ] MCP-client driver for MCP server projects.
-- [ ] Ephemeral database driver (local Docker Postgres first, hosted DB branches later).
+- [x] Browser driver (Playwright MCP) for web projects. First target: block-party itself.
+- [x] MCP-client driver for MCP server projects.
+- [x] Ephemeral database driver (local Docker Postgres first, hosted DB branches later).
+- **Exit check:** a web change and a non-web change (MCP server or DB) each get verified
+  with real evidence and no manual setup. Direct production-driver checks passed on
+  2026-11-30: the results-panel walkthrough, evidence links and browser console, plus a
+  disposable Postgres migration up/down/up with data, defaults and constraint checks and
+  complete container cleanup. An earlier real Claude home-page QA smoke passed. Fresh
+  full QA-agent exit attempts were blocked by Claude's subscription quota (HTTP 429), so
+  that final agent-driven criterion remains pending. See the execution record in
+  [`docs/plans/phase-5.md`](plans/phase-5.md) and `scripts/verify-exit.ts` to rerun it.
+
+### Phase 6: Remote hosts and desktop verification
+
 - [ ] Remote hosts from an allowlist; structured app drivers (e.g. Ableton MCP).
 - [ ] Computer-use driver (`ui_task`) on a dedicated machine, model configurable.
-- **Exit check:** a web change and a non-web change (MCP server or DB) each get verified
-  with real evidence and no manual setup.
+- [ ] Hosted database branches, after local Docker Postgres.
 
 ### Later / maybe
 
@@ -1018,6 +1038,19 @@ See 5.7. Built driver by driver, in the order I need them:
 ## 12. Decision log
 
 Newest first. Each entry: date, decision, why, and what would make us revisit it.
+
+- **2026-11-30: Phase 5 build decisions.** All matching verification setups run in file
+  order after code review and before publishing. Configuration comes from the registered
+  checkout, so an implementer cannot weaken its own verification setup; changes to that
+  setup take effect after integration. QA uses a fresh headless Claude session with isolated
+  settings, defaults to Sonnet and may record honest "Couldn't check" gaps. Failures return
+  through checks and code review before testing again; the fix cap blocks the run. Results
+  and evidence stay pinned to a commit. Browser tools use an explicit allowlist and an
+  evidence-directory wrapper; Playwright's origin filter is best effort, with redirects
+  and WebSockets outside its coverage. Postgres uses disposable local Docker containers,
+  never an agent-supplied connection string. Remote hosts and computer use move to Phase 6.
+  Revisit configuration timing if setups need testing before merge, the origin filter when
+  stronger network isolation is needed, and remote execution when a dedicated host exists.
 
 - **2026-11-30: Phase 4 build decisions.** (1) The new-run form picks a repo, not a
   "project": GitHub repos merged with clones found under common folders; picking one
@@ -1143,8 +1176,7 @@ Newest first. Each entry: date, decision, why, and what would make us revisit it
 
 **Open questions**
 
-- How should the QA agent choose between several verify profiles when a diff touches
-  multiple areas: run all matching profiles, or let it pick? Leaning toward all matching.
+- Multiple matching verify profiles run in file order (settled in Phase 5).
 - Computer-use driver: OpenAI's or Claude's computer-use model, and what runs on the
   remote host (VNC plus a local driver, or a small agent on the host)? Decide when that
   driver is built.

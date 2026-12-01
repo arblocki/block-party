@@ -112,6 +112,13 @@ Artifacts land in `~/.block-party/runs/<runId>/` (`run.json`, `run-events.jsonl`
 
 ## Testing changes
 
+After code review, matching `verify:` setups start the app and give a separate QA agent the
+plan's acceptance criteria. The run page shows "Works", "Doesn't work" or "Couldn't check"
+for each criterion, with screenshots and transcripts; the PR includes the tested version.
+Failures go back through the fix, checks and review loop before testing again. Missing
+tools or an environment that cannot start leave the run waiting for you in the inbox.
+Browser, MCP-client, SQL and exact named shell commands are supported locally.
+
 A change that touches a database can be tested against a throwaway Postgres that block-party
 starts in Docker for the run (loopback only, random password) and always removes. The test
 agent reaches it through the `sql` driver and runs your named commands through `shell`:
@@ -130,6 +137,15 @@ verify:
 ```
 
 The URL is available to your commands as `DATABASE_URL`. Docker must be running.
+All matching setups run in file order. Verification configuration is read from the
+registered checkout, so an implementation branch cannot weaken its own tests. Browser
+verification uses the Chromium version required by the pinned Playwright MCP dependency;
+its origin filtering is best effort and does not isolate redirects or WebSockets.
+
+For a live check of the results UI and a reversible database migration, build first and run
+`pnpm tsx scripts/verify-exit.ts`. It uses disposable data and authenticated Claude QA
+sessions. `--drivers-only` checks the real browser and database tools directly without
+spending Claude usage; it does not claim an independent QA-agent pass.
 
 ## Authentication
 

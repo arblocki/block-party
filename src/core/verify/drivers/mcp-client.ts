@@ -54,6 +54,7 @@ export function mcpClientDriver(): Driver {
         // The profile's variables only: the process adds them to a scrubbed environment itself,
         // so no credential is written to the MCP config.
         env: {
+          BP_TARGET_PROCESS_FILE: join(ctx.evidenceDir, '..', 'mcp-target-process.json'),
           BP_TARGET_COMMAND: t.command,
           BP_TARGET_ARGS: JSON.stringify(t.args),
           BP_TARGET_ENV: JSON.stringify(t.env),

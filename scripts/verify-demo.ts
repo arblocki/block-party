@@ -59,6 +59,12 @@ const port = Number(process.argv[process.argv.indexOf('--port') + 1]) || 0;
 const store = openStore(dbPath());
 const runs = store.runs;
 const runDir = join(dataDir(), 'runs', RUN);
+const planPath = join(runDir, 'plans', 'v1.md');
+mkdirSync(join(runDir, 'plans'), { recursive: true });
+writeFileSync(
+  planPath,
+  '# Add a Save button to the settings page\n\n## Acceptance criteria\n\n- The settings page shows a Save button\n- Clicking Save keeps the changes after a reload\n- An email confirms the change\n',
+);
 const evidence = (round: number) => join(runDir, 'verify', `round-${round}`, 'web', 'evidence');
 mkdirSync(evidence(1), { recursive: true });
 mkdirSync(evidence(2), { recursive: true });
@@ -86,7 +92,7 @@ runs.createRun({
   baseSha: 'b0',
   headSha: HEAD,
   prNumber: null,
-  planPath: '',
+  planPath,
   planHash: 'h',
   implementer: null,
   rounds: {

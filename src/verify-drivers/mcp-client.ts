@@ -8,7 +8,7 @@
  */
 import { spawn, type ChildProcess } from 'node:child_process';
 import { appendFileSync, existsSync, mkdirSync, readFileSync } from 'node:fs';
-import { dirname } from 'node:path';
+import { dirname, join } from 'node:path';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { getDefaultEnvironment } from '@modelcontextprotocol/sdk/client/stdio.js';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
@@ -18,6 +18,7 @@ import type { Transport } from '@modelcontextprotocol/sdk/shared/transport.js';
 import type { JSONRPCMessage } from '@modelcontextprotocol/sdk/types.js';
 import { z } from 'zod';
 import { agentEnv } from '../core/agents/env.js';
+import { trackVerifyProcess } from '../core/verify/process-groups.js';
 
 const MAX_REPLY = 20 * 1024;
 const STDERR_TAIL = 4 * 1024;
@@ -39,6 +40,9 @@ function fail(msg: string): never {
 const command = process.env.BP_TARGET_COMMAND ?? fail('BP_TARGET_COMMAND is not set');
 const transcriptPath = process.env.BP_TRANSCRIPT ?? fail('BP_TRANSCRIPT is not set');
 const cwd = process.env.BP_TARGET_CWD || undefined;
+const processFile =
+  process.env.BP_TARGET_PROCESS_FILE ??
+  join(dirname(dirname(transcriptPath)), 'mcp-target-process.json');
 function jsonEnv<T>(name: string, fallback: T): T {
   const raw = process.env[name];
   if (!raw) return fallback;
@@ -86,6 +90,8 @@ class GroupTransport implements Transport {
   /** The process group id (the target's pid), kept after the process has exited. */
   private pgid: number | undefined;
   private buffer = new ReadBuffer();
+  private closing: Promise<void> | null = null;
+  private reap: (() => Promise<void>) | undefined;
 
   get pid(): number | undefined {
     return this.proc?.pid;
@@ -102,13 +108,17 @@ class GroupTransport implements Transport {
       });
       this.proc = proc;
       this.pgid = proc.pid;
+      if (proc.pid) this.reap = trackVerifyProcess(processFile, proc.pid);
       proc.on('error', (e) => {
         reject(e);
         this.onerror?.(e);
       });
       proc.on('spawn', () => resolve());
       // The top process is gone: whatever it left in its group goes too.
-      proc.on('exit', () => this.killNow('SIGKILL'));
+      proc.on('exit', () => {
+        this.killNow('SIGKILL');
+        void this.reap?.();
+      });
       proc.on('close', () => {
         this.proc = null;
         this.onclose?.();
@@ -152,19 +162,24 @@ class GroupTransport implements Transport {
     }
   }
 
-  async close(): Promise<void> {
-    const proc = this.proc;
-    if (!proc) return;
-    const exited = new Promise<void>((r) => proc.once('close', () => r()));
-    const pgid = this.pgid;
-    proc.stdin?.end();
-    const timer = setTimeout(() => this.killNow('SIGTERM'), 1000);
-    const hard = setTimeout(() => this.killNow('SIGKILL'), 3000);
-    await exited;
-    clearTimeout(timer);
-    clearTimeout(hard);
-    // Anything the target left in its group (also done when the process exits).
-    if (pgid !== undefined) this.killNow('SIGKILL');
+  close(): Promise<void> {
+    this.closing ??= (async () => {
+      const proc = this.proc;
+      if (!proc) return;
+      const exited = new Promise<void>((r) => proc.once('close', () => r()));
+      proc.stdin?.end();
+      this.killNow('SIGTERM');
+      // The QA parent escalates at two seconds; detached targets must be gone first.
+      const hard = setTimeout(() => this.killNow('SIGKILL'), 750);
+      try {
+        await exited;
+      } finally {
+        clearTimeout(hard);
+        this.killNow('SIGKILL');
+        await this.reap?.();
+      }
+    })();
+    return this.closing;
   }
 }
 
@@ -175,14 +190,15 @@ let pending: Promise<Client> | null = null;
 const closing = new WeakSet<Client>();
 
 async function closeTarget(): Promise<void> {
-  // A connect in flight finishes (or fails) first, so no second target is left running.
-  await pending?.catch(() => {});
+  const t = transport;
   const c = client;
   client = null;
-  if (c) {
-    closing.add(c);
-    await c.close().catch(() => {});
-  }
+  if (c) closing.add(c);
+  // Close the transport before waiting for initialization, which may never answer.
+  await t?.close().catch(() => {});
+  await pending?.catch(() => {});
+  if (c) await c.close().catch(() => {});
+  if (transport === t) transport = null;
 }
 
 /** One connection at a time: parallel first calls share the pending connect. */

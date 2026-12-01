@@ -218,9 +218,9 @@ export function resumePoint(ev: ResumeEvidence, opts: ResumeOptions = {}): Resum
     (reviews.length > 0 && ((ev.acceptedHeads ?? []).includes(head) || pushedBefore));
   if (!reviewed) return { kind: 'review' };
 
-  // Reviewed and accepted, but not yet tested on this head (a head that was pushed was tested
-  // before it went out). Every profile that applies needs a successful test of this head.
-  if (ev.verifyApplies && !pushedBefore) {
+  // Every applicable profile needs a successful test of this head, including heads published
+  // by older runs before verification was available.
+  if (ev.verifyApplies) {
     const done = verifiedProfiles(ev.stages, head);
     const need = ev.verifyProfiles ?? [];
     const missing = need.length === 0 ? done.length === 0 : need.some((p) => !done.includes(p));
