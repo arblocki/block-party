@@ -24,6 +24,7 @@ afterEach(async () => {
 async function start(
   target: { command: string; args: string[] },
   extraEnv: Record<string, string> = {},
+  targetEnv: Record<string, string> = {},
 ): Promise<Client> {
   const transport = new StdioClientTransport({
     command: process.execPath,
@@ -33,7 +34,7 @@ async function start(
       ...extraEnv,
       BP_TARGET_COMMAND: target.command,
       BP_TARGET_ARGS: JSON.stringify(target.args),
-      BP_TARGET_ENV: JSON.stringify({ FROM_PROFILE: '1' }),
+      BP_TARGET_ENV: JSON.stringify({ FROM_PROFILE: '1', ...targetEnv }),
       BP_TARGET_CWD: dir,
       BP_TRANSCRIPT: join(dir, 'ev', 'mcp-transcript.jsonl'),
     },
@@ -167,6 +168,34 @@ describe('mcp-client driver process', () => {
     expect(alive(child)).toBe(true);
     await c.callTool({ name: 'restart_target', arguments: {} });
     await vi.waitFor(() => expect(alive(child)).toBe(false));
+  });
+
+  describe('a target that leaves a child behind', () => {
+    const orphan = join(here, 'fixtures/orphan-server.ts');
+    const startOrphan = async () => {
+      const c = await start(
+        { command: process.execPath, args: ['--import', tsx, orphan] },
+        {},
+        { CHILD_PID_FILE: join(dir, 'child.pid') },
+      );
+      await c.callTool({ name: 'call_tool', arguments: { name: 'noop' } });
+      const pid = Number(readFileSync(join(dir, 'child.pid'), 'utf8'));
+      expect(alive(pid)).toBe(true);
+      return { c, pid };
+    };
+
+    it('kills the child on restart_target', async () => {
+      const { c, pid } = await startOrphan();
+      await c.callTool({ name: 'restart_target', arguments: {} });
+      await vi.waitFor(() => expect(alive(pid)).toBe(false));
+    });
+
+    it('kills the child when the driver shuts down', async () => {
+      const { c, pid } = await startOrphan();
+      await c.close();
+      client = null;
+      await vi.waitFor(() => expect(alive(pid)).toBe(false), { timeout: 8000 });
+    });
   });
 
   it('appends to an existing transcript and numbers lines after it', async () => {

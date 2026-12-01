@@ -83,6 +83,8 @@ class GroupTransport implements Transport {
   onmessage?: (m: JSONRPCMessage) => void;
   stderrTail = '';
   private proc: ChildProcess | null = null;
+  /** The process group id (the target's pid), kept after the process has exited. */
+  private pgid: number | undefined;
   private buffer = new ReadBuffer();
 
   get pid(): number | undefined {
@@ -99,11 +101,14 @@ class GroupTransport implements Transport {
         shell: false,
       });
       this.proc = proc;
+      this.pgid = proc.pid;
       proc.on('error', (e) => {
         reject(e);
         this.onerror?.(e);
       });
       proc.on('spawn', () => resolve());
+      // The top process is gone: whatever it left in its group goes too.
+      proc.on('exit', () => this.killNow('SIGKILL'));
       proc.on('close', () => {
         this.proc = null;
         this.onclose?.();
@@ -129,16 +134,16 @@ class GroupTransport implements Transport {
   }
 
   send(message: JSONRPCMessage): Promise<void> {
-    return new Promise((resolve) => {
-      if (!this.proc?.stdin) throw new Error('Not connected');
-      if (this.proc.stdin.write(serializeMessage(message))) resolve();
-      else this.proc.stdin.once('drain', resolve);
+    return new Promise((resolve, reject) => {
+      const stdin = this.proc?.stdin;
+      if (!stdin) return reject(new Error('Not connected'));
+      stdin.write(serializeMessage(message), (e) => (e ? reject(e) : resolve()));
     });
   }
 
   /** Kills the whole group now (no waiting): used on exit. */
   killNow(signal: NodeJS.Signals = 'SIGTERM'): void {
-    const pid = this.proc?.pid;
+    const pid = this.pgid;
     if (pid === undefined) return;
     try {
       process.kill(-pid, signal);
@@ -151,14 +156,15 @@ class GroupTransport implements Transport {
     const proc = this.proc;
     if (!proc) return;
     const exited = new Promise<void>((r) => proc.once('close', () => r()));
+    const pgid = this.pgid;
     proc.stdin?.end();
     const timer = setTimeout(() => this.killNow('SIGTERM'), 1000);
     const hard = setTimeout(() => this.killNow('SIGKILL'), 3000);
     await exited;
     clearTimeout(timer);
     clearTimeout(hard);
-    // Anything the target left in its group.
-    this.killNow('SIGKILL');
+    // Anything the target left in its group (also done when the process exits).
+    if (pgid !== undefined) this.killNow('SIGKILL');
   }
 }
 
@@ -190,6 +196,8 @@ function connect(): Promise<Client> {
 
 async function doConnect(): Promise<Client> {
   const t = new GroupTransport();
+  // Tracked from the start, so a shutdown during the connect stops it too.
+  transport = t;
   const c = new Client({ name: 'block-party-qa', version: '1.0.0' });
   c.onclose = () => {
     // Only an established connection that was not closed on purpose is a crash; a failed
@@ -214,7 +222,6 @@ async function doConnect(): Promise<Client> {
     );
   }
   client = c;
-  transport = t;
   return c;
 }
 
