@@ -1150,6 +1150,25 @@ describe('run plan and findings', () => {
     ]);
   });
 
+  it('leaves verify findings (round above 1000) out of the review rounds', async () => {
+    addRun();
+    const id = runs.startStage({
+      runId: RUN_A,
+      kind: 'review',
+      round: 1,
+      input: { reviewedSha: 'abcdef1' },
+    });
+    runs.endStage(id, { state: 'succeeded', output: { summary: 'first' } });
+    runs.insertFindings(RUN_A, 1, [finding('f_1_1') as never], () => 'auto_fix');
+    runs.insertFindings(RUN_A, 1001, [finding('e2e_web_1') as never], () => 'auto_fix');
+    const body = (await json(`/api/runs/${RUN_A}/findings`)) as {
+      rounds: { round: number; findings: { key: string }[] }[];
+    };
+    expect(body.rounds.map((r) => [r.round, r.findings.map((f) => f.key)])).toEqual([
+      [1, ['r1:f_1_1']],
+    ]);
+  });
+
   it('returns stored rows, with rounds that found nothing, when the run has them', async () => {
     addRun();
     const stage = (round: number, sha: string, summary: string) => {

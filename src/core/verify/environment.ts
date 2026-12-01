@@ -390,8 +390,10 @@ async function waitReady(w: WaitReadyOptions): Promise<void> {
 export async function withEnvironment<T>(
   o: StartEnvironmentOptions,
   fn: (h: EnvironmentHandle) => Promise<T>,
+  /** Starts the environment (tests inject a fake; the lifecycle around it is the real one). */
+  start: (o: StartEnvironmentOptions) => Promise<EnvironmentHandle> = startEnvironment,
 ): Promise<T> {
-  const h = await startEnvironment(o);
+  const h = await start(o);
   let result: T;
   try {
     result = await fn(h);

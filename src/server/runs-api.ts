@@ -7,6 +7,7 @@ import type { RunFlagOverrides } from '../core/run/config.js';
 import { isTerminal } from '../core/run/machine.js';
 import { isRunId } from '../core/run/id.js';
 import { parsePlan } from '../core/run/plan.js';
+import { isVerifyRound } from '../core/run/verify-stage.js';
 import { orderTurns, ReportSchema, TURN_KINDS, type Report } from '../core/run/report.js';
 import { buildSendBackFeedback } from '../core/run/send-back.js';
 import { ReviewerOutputSchema } from '../core/reviewer/findings.js';
@@ -499,7 +500,9 @@ export function registerRunsApi(app: Hono, deps: RunsApiDeps): void {
   /** The run's review rounds with their findings; throws OutsideRunDirError. */
   const findingsOf = (run: RunRow): FindingsRound[] => {
     const stages = runs.listStages(run.id);
-    const stored = runs.listFindings(run.id);
+    // Verify findings have their own place in the UI; they are not review rounds and are
+    // never sent back as review feedback.
+    const stored = runs.listFindings(run.id).filter((f) => !isVerifyRound(f.round));
     // What the implementer said about each finding, from its review-fix reports. Finding ids
     // repeat across rounds (f_1 ...), so each report belongs to the review it followed: the
     // closest earlier review stage (stages come in execution order).
