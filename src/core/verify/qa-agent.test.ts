@@ -162,6 +162,13 @@ describe('runQaAgent', () => {
     });
     await runQaAgent(opts(a, { profile: profile(['shell']), drivers: { shell } }));
     expect(a.starts[0]!.disallowedTools).not.toContain('Bash');
+    expect(a.starts[0]!.disallowedTools).toEqual(
+      expect.arrayContaining(['Bash(cat:*)', 'Bash(ls:*)', 'Bash(env:*)', 'Bash(find:*)']),
+    );
+    // A command a driver lists is not denied by its first word.
+    const p = qaPermissions(['Bash(curl localhost)'], '/wt', '/r/verify/round-1/x');
+    expect(p.disallowedTools).not.toContain('Bash(curl:*)');
+    expect(p.disallowedTools).toContain('Bash(cat:*)');
     expect(JSON.parse(readFileSync(join(dir, 'mcp.json'), 'utf8'))).toEqual({ mcpServers: {} });
   });
 

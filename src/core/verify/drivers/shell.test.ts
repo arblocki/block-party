@@ -33,8 +33,8 @@ describe('shell driver', () => {
     );
   });
 
-  it('leaves ${VAR} alone and reports unknown placeholders', () => {
-    expect(shellDriver().allowedTools(ctx({ a: 'echo ${HOME}' }))).toEqual(['Bash(echo ${HOME})']);
+  it('rejects ${VAR} and reports unknown placeholders', () => {
+    expect(() => shellDriver().allowedTools(ctx({ a: 'echo ${HOME}' }))).toThrow(/`\$`/);
     expect(() => shellDriver().allowedTools(ctx({ a: 'x {nope}' }))).toThrow(/Unknown placeholder/);
   });
 

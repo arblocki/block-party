@@ -1,10 +1,10 @@
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createRequire } from 'node:module';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const tsx = createRequire(import.meta.url).resolve('tsx');
 const here = import.meta.dirname;
@@ -21,12 +21,16 @@ afterEach(async () => {
   rmSync(dir, { recursive: true, force: true });
 });
 
-async function start(target: { command: string; args: string[] }): Promise<Client> {
+async function start(
+  target: { command: string; args: string[] },
+  extraEnv: Record<string, string> = {},
+): Promise<Client> {
   const transport = new StdioClientTransport({
     command: process.execPath,
     args: ['--import', tsx, join(here, 'mcp-client.ts')],
     env: {
       PATH: process.env.PATH ?? '',
+      ...extraEnv,
       BP_TARGET_COMMAND: target.command,
       BP_TARGET_ARGS: JSON.stringify(target.args),
       BP_TARGET_ENV: JSON.stringify({ FROM_PROFILE: '1' }),
@@ -111,15 +115,81 @@ describe('mcp-client driver process', () => {
     expect(text(r)).toContain('Could not connect');
   });
 
-  it('gives the target the profile env, without credentials or block-party variables', async () => {
-    const c = await start({
-      command: process.execPath,
-      args: [
-        '-e',
-        'console.error(JSON.stringify([process.env.FROM_PROFILE, process.env.BP_TRANSCRIPT ?? null, process.cwd()])); process.exit(1)',
-      ],
+  it('gives the target the profile env and cwd, without credentials or block-party variables', async () => {
+    const c = await start(
+      { command: process.execPath, args: ['--import', tsx, echo] },
+      { ANTHROPIC_API_KEY: 'k', BLOCK_PARTY_TOKEN: 't', GITHUB_TOKEN: 'g' },
+    );
+    const r = await c.callTool({ name: 'call_tool', arguments: { name: 'info' } });
+    const info = JSON.parse(text(r).split('\n')[0]!) as {
+      cwd: string;
+      env: Record<string, string | null>;
+    };
+    expect(info.env).toEqual({
+      FROM_PROFILE: '1',
+      ANTHROPIC_API_KEY: null,
+      BLOCK_PARTY_TOKEN: null,
+      GITHUB_TOKEN: null,
+      BP_TRANSCRIPT: null,
     });
+    expect(realpathSync(info.cwd)).toBe(realpathSync(dir));
+  });
+
+  it('starts one target for parallel first calls', async () => {
+    const c = await start({ command: process.execPath, args: ['--import', tsx, echo] });
+    const rs = await Promise.all(
+      [1, 2, 3, 4].map(() => c.callTool({ name: 'call_tool', arguments: { name: 'pid' } })),
+    );
+    const pids = new Set(rs.map((r) => text(r).split('\n')[0]));
+    expect(pids.size).toBe(1);
+  });
+
+  it('logs target_exited when the target dies, and reconnects on the next call', async () => {
+    const c = await start({ command: process.execPath, args: ['--import', tsx, echo] });
+    const before = text(await c.callTool({ name: 'call_tool', arguments: { name: 'pid' } })).split(
+      '\n',
+    )[0];
+    await c.callTool({ name: 'call_tool', arguments: { name: 'crash' } });
+    await vi.waitFor(() => expect(transcript().join('\n')).toContain('target_exited'));
+    const after = text(await c.callTool({ name: 'call_tool', arguments: { name: 'pid' } })).split(
+      '\n',
+    )[0];
+    expect(after).not.toBe(before);
+  });
+
+  it('stops the whole process group of the target on restart', async () => {
+    const c = await start({ command: process.execPath, args: ['--import', tsx, echo] });
+    const child = Number(
+      text(await c.callTool({ name: 'call_tool', arguments: { name: 'spawn_child' } })).split(
+        '\n',
+      )[0],
+    );
+    expect(alive(child)).toBe(true);
+    await c.callTool({ name: 'restart_target', arguments: {} });
+    await vi.waitFor(() => expect(alive(child)).toBe(false));
+  });
+
+  it('appends to an existing transcript and numbers lines after it', async () => {
+    mkdirSync(join(dir, 'ev'), { recursive: true });
+    writeFileSync(join(dir, 'ev', 'mcp-transcript.jsonl'), '{"old":1}\n{"old":2}\n');
+    const c = await start({ command: process.execPath, args: ['--import', tsx, echo] });
     const r = await c.callTool({ name: 'list_tools', arguments: {} });
-    expect(text(r)).toContain('["1",null,');
+    expect(text(r)).toContain('mcp-transcript.jsonl#L3');
+    expect(transcript()).toHaveLength(3);
+  });
+
+  it('uses the same line marker on errors', async () => {
+    const c = await start({ command: join(dir, 'no-such-command'), args: [] });
+    const r = await c.callTool({ name: 'list_tools', arguments: {} });
+    expect(text(r)).toContain('mcp-transcript.jsonl#L1');
   });
 });
+
+function alive(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+}

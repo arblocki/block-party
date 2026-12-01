@@ -57,5 +57,9 @@ describe('verify view helpers', () => {
       '/api/runs/r1/verify/evidence?round=2&profile=web&path=shots%2Fa+b.png',
     );
     expect(evidenceName('shots/a b.png')).toBe('a b.png');
+    expect(evidenceName('mcp-transcript.jsonl#L12')).toBe('mcp-transcript.jsonl (line 12)');
+    expect(evidenceUrl('r1', 2, 'web', 'mcp-transcript.jsonl#L12')).toBe(
+      '/api/runs/r1/verify/evidence?round=2&profile=web&path=mcp-transcript.jsonl',
+    );
   });
 });

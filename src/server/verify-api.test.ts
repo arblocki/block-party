@@ -92,7 +92,7 @@ const record = (round: number, sha: string, profile: string, ...evidenceFiles: s
 
 describe('GET /api/runs/:id/verify', () => {
   it('lists rounds newest first with profiles, results and evidence kinds', async () => {
-    record(1, 'aaa1111', 'web', 'shot.png', 'out.log', 'data.bin');
+    record(1, 'aaa1111', 'web', 'shot.png', 'out.log', 'data.bin', 'out.log#L12');
     record(2, 'bbb2222', 'web');
     record(2, 'bbb2222', 'api');
     const res = await get(`/api/runs/${RUN}/verify`);
@@ -117,6 +117,7 @@ describe('GET /api/runs/:id/verify', () => {
         { path: 'shot.png', kind: 'image' },
         { path: 'out.log', kind: 'text' },
         { path: 'data.bin', kind: 'other' },
+        { path: 'out.log#L12', kind: 'text' },
       ],
     });
     expect(body.rounds[1]!.profiles[0]!.results.map((r) => r.result)).toEqual([
@@ -145,6 +146,13 @@ describe('GET /api/runs/:id/verify/evidence', () => {
     expect(res.headers.get('x-content-type-options')).toBe('nosniff');
     expect(res.headers.get('content-disposition')).toMatch(/^inline/);
     expect(Buffer.from(await res.arrayBuffer())).toEqual(Buffer.from([0x89, 0x50, 0x4e, 0x47]));
+  });
+
+  it('serves the file of a path with a #L12 line fragment', async () => {
+    writeFileSync(join(evidence, 'mcp.jsonl'), 'line');
+    const res = await get(url('mcp.jsonl#L12'));
+    expect(res.status).toBe(200);
+    expect(await res.text()).toBe('line');
   });
 
   it('serves html as plain text, as an attachment', async () => {

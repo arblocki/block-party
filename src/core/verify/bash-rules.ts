@@ -4,7 +4,7 @@
  * contains them would not mean what it says. `*` is a wildcard in a rule, and `(` `)` are its
  * delimiters.
  */
-const UNSAFE = /[;&|<>`*()\n\r]|\$\(/;
+const UNSAFE = /[;&|<>`$*()\n\r]/;
 
 /** Why `cmd` cannot be allowed as one exact Bash rule, or null when it can. */
 export function unsafeBashCommand(cmd: string): string | null {

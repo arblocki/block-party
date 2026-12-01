@@ -27,7 +27,10 @@ const OTHER = { type: 'application/octet-stream', kind: 'other' as const };
 
 const typeOf = (path: string) => TYPES[extname(path).toLowerCase()] ?? OTHER;
 
-export const evidenceKind = (path: string): EvidenceKind => typeOf(path).kind;
+/** An evidence path without its `#L12` line fragment: the file it names. */
+export const evidenceFile = (path: string): string => path.replace(/#.*$/s, '');
+
+export const evidenceKind = (path: string): EvidenceKind => typeOf(evidenceFile(path)).kind;
 
 /** One round of GET /api/runs/:id/verify. */
 export interface VerifyRound {
@@ -89,7 +92,7 @@ export function registerVerifyApi(
     if (run instanceof Response) return run;
     const roundRaw = c.req.query('round') ?? '';
     const profile = c.req.query('profile') ?? '';
-    const path = c.req.query('path') ?? '';
+    const path = evidenceFile(c.req.query('path') ?? '');
     if (!/^[1-9]\d{0,8}$/.test(roundRaw)) return bad(c, 400, 'invalid round');
     if (!plainName(profile)) return bad(c, 400, 'invalid profile');
     if (path === '' || path.includes('\0') || isAbsolute(path) || /^[a-zA-Z]:/.test(path)) {
