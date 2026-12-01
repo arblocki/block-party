@@ -7,6 +7,7 @@ export const STAGE_LABELS: Record<RunStage, string> = {
   implementing: 'Building',
   checking: 'Running tests',
   reviewing: 'Being reviewed by Codex',
+  verifying: 'Testing the change',
   fixing: 'Fixing problems',
   publishing: 'Opening the pull request',
   waiting_ci: 'Waiting for GitHub CI',

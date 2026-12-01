@@ -37,6 +37,11 @@ const FORWARD: [RunStage, RunStage][] = [
   ['fixing', 'checking'],
   ['reviewing', 'fixing'],
   ['reviewing', 'publishing'],
+  ['reviewing', 'verifying'],
+  ['verifying', 'fixing'],
+  ['verifying', 'publishing'],
+  ['verifying', 'complete'],
+  ['verifying', 'awaiting_review'],
   ['reviewing', 'complete'],
   ['publishing', 'waiting_ci'],
   ['publishing', 'complete'],
@@ -51,6 +56,7 @@ const FORWARD: [RunStage, RunStage][] = [
   ['awaiting_decision', 'fixing'],
   ['awaiting_decision', 'checking'],
   ['awaiting_decision', 'reviewing'],
+  ['awaiting_decision', 'verifying'],
   ['awaiting_decision', 'publishing'],
 ];
 
@@ -138,6 +144,12 @@ describe('run stage machine', () => {
     ['awaiting_review', 'publishing'],
     ['planning', 'implementing'],
     ['awaiting_decision', 'implementing'],
+    ['verifying', 'implementing'],
+    ['verifying', 'checking'],
+    ['verifying', 'reviewing'],
+    ['verifying', 'waiting_ci'],
+    ['checking', 'verifying'],
+    ['fixing', 'verifying'],
   ] as [RunStage, RunStage][])('rejects %s -> %s', (from, to) => {
     expect(canTransition(from, to)).toBe(false);
     let err: unknown;
@@ -194,6 +206,7 @@ describe('run stage machine', () => {
       'implementing',
       'checking',
       'reviewing',
+      'verifying',
       'fixing',
       'publishing',
       'waiting_ci',

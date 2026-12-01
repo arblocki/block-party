@@ -16,6 +16,16 @@ import type { Git } from '../git/index.js';
 import type { GitHubClient } from '../github/types.js';
 import type { RunShellOptions, RunShellResult } from '../process/run-shell.js';
 import type { ReviewResult, ReviewWithCodexOptions } from '../reviewer/codex-reviewer.js';
+import { loadVerifyConfig, type VerifyProfile } from '../verify/config.js';
+import type { DriverRegistry } from '../verify/drivers.js';
+import {
+  EnvironmentError,
+  withEnvironment,
+  type DatabaseProvider,
+  type EnvironmentHandle,
+  type StartEnvironmentOptions,
+} from '../verify/environment.js';
+import { QaError, runQaAgent, type QaOutcome, type RunQaOptions } from '../verify/qa-agent.js';
 import { writeArtifact } from './artifacts.js';
 import { writeImplementerFiles, writePlannerFiles } from './agent-files.js';
 import { broadPermissionRules, type RunConfig } from './config.js';
@@ -67,6 +77,15 @@ import {
   type Ctx,
 } from './context.js';
 import { RunRecorder } from './recorder.js';
+import {
+  VERIFY_ROUND_BASE,
+  countResults,
+  diffSummary,
+  testedLine,
+  verifiedProfiles,
+  verifyFindings,
+  verifyPlanFor,
+} from './verify-stage.js';
 import { StallStopError, startStallGuard, type NudgeTarget } from './stall-guard.js';
 import type { StallClock } from './stall.js';
 import { closeStaleStages, reopenStopped, resumeRun, type ResumeSteps } from './resume.js';
@@ -178,6 +197,15 @@ export interface PipelineDeps {
   sandboxWritableDirs?: () => string[];
   /** Run tables to mirror the run into; without one only the run directory files are written. */
   store?: RunStore;
+  /** How the verify stage tests a change; the defaults are the real ones (tests inject fakes). */
+  verify?: {
+    drivers: DriverRegistry;
+    database?: DatabaseProvider;
+    /** The QA agent's adapter: headless Claude (default: the run's own adapter). */
+    adapter?: ImplementerAdapter;
+    startEnvironment?: (o: StartEnvironmentOptions) => Promise<EnvironmentHandle>;
+    runQaAgent?: (o: RunQaOptions) => Promise<QaOutcome>;
+  };
   now?: () => Date;
   /** Clock and timers for stall detection and its answer polling (tests inject a fake). */
   stallClock?: StallClock & { answerPollMs?: number };
@@ -402,7 +430,7 @@ export async function runPipeline(input: RunInput, deps: PipelineDeps): Promise<
       await planStep(ctx, null);
     } else {
       await implement(ctx);
-      await verifyLoop(ctx);
+      await reviewAndVerify(ctx);
       await finishRun(ctx);
     }
   } catch (e) {
@@ -552,6 +580,8 @@ async function preflight(input: RunInput, deps: PipelineDeps): Promise<Ctx> {
     );
   }
   const checks = loaded.config;
+  // An invalid `verify:` section fails the run here, before anything is created.
+  const verifyConfig = loadVerifyConfig(repoPath);
   const lock = deps.lockProject ?? (<T>(fn: () => Promise<T>) => fn());
   const base = await lock(() => git.fetchBase(repoPath, input.baseRef), input.signal);
   // Stopped while preparing: no run is created (the error goes to the caller).
@@ -595,7 +625,15 @@ async function preflight(input: RunInput, deps: PipelineDeps): Promise<Ctx> {
     implementer: null,
     planner: null,
     sessionEnded: false,
-    rounds: { checkFix: 0, reviewFix: 0, ciFix: 0, feedback: 0, checkRuns: 0 },
+    rounds: {
+      checkFix: 0,
+      reviewFix: 0,
+      ciFix: 0,
+      feedback: 0,
+      checkRuns: 0,
+      verifyFix: 0,
+      verifyRuns: 0,
+    },
     prNumber: null,
     createdAt: ts,
     updatedAt: ts,
@@ -625,6 +663,7 @@ async function preflight(input: RunInput, deps: PipelineDeps): Promise<Ctx> {
     runDir,
     plan: plan ?? unapprovedPlan(title),
     checks,
+    verifyConfig,
   });
 
   for (const e of configErrors) rec.event('checks.warning', { warning: e });
@@ -924,7 +963,7 @@ async function approvePlanStep(ctx: Ctx): Promise<void> {
   ctx.planPath = path;
   ctx.briefBase = { ...ctx.briefBase, runTitle: plan.title, planPath: path, planVersion: n };
   await implement(ctx);
-  await verifyLoop(ctx);
+  await reviewAndVerify(ctx);
   await finishRun(ctx);
 }
 
@@ -1066,7 +1105,7 @@ async function judgeTurn(
 
 async function fixTurn(
   ctx: Ctx,
-  kind: 'check-fix' | 'review-fix' | 'ci-fix' | 'feedback',
+  kind: 'check-fix' | 'review-fix' | 'ci-fix' | 'verify-fix' | 'feedback',
   n: number,
   findingsPath: string,
   extra: TurnChecks,
@@ -1171,7 +1210,7 @@ async function checksGreen(ctx: Ctx): Promise<void> {
 }
 
 /** Steps 6-7: Codex review, triage, and one (configurable) fix round for the fix set. */
-async function verifyLoop(ctx: Ctx, opts: { skipChecks?: boolean } = {}): Promise<void> {
+async function reviewLoop(ctx: Ctx, opts: { skipChecks?: boolean } = {}): Promise<void> {
   const { deps, input } = ctx;
   const policy = input.config.policy;
   // A resume at the review has local CI passing on this head already: the first pass skips it.
@@ -1290,6 +1329,197 @@ async function reviewFix(ctx: Ctx, rec: ReviewRoundInput, items: FixItem[]): Pro
   await duties.after(report);
 }
 
+/**
+ * The review loop, then the verify stage: what every pass that is about to publish or rest
+ * goes through. Verify sends failures back to the implementer and the review loop runs again
+ * on what it fixed, so this returns only when the head is reviewed and tested (or not tested
+ * because no profile applies).
+ */
+async function reviewAndVerify(ctx: Ctx, opts: { skipChecks?: boolean } = {}): Promise<void> {
+  await reviewLoop(ctx, opts);
+  await verifyStage(ctx);
+}
+
+/** Tests the head, and while it fails sends it back and reviews the fix, up to the cap. */
+async function verifyStage(ctx: Ctx): Promise<void> {
+  while ((await verifyPass(ctx)) === 'fixed') await reviewLoop(ctx);
+}
+
+/**
+ * One pass of testing: each matching profile gets its own environment and QA agent. Returns
+ * `fixed` when something did not work and the implementer fixed it (the head moved), `done`
+ * when the head was tested (or there was nothing to test it with).
+ */
+async function verifyPass(ctx: Ctx): Promise<'done' | 'fixed'> {
+  const { deps, st } = ctx;
+  const head = await deps.git.headSha(st.worktreePath);
+  const { plan, files } = await verifyPlanFor(ctx, head);
+  if (!plan.applies) {
+    ctx.rec.event('verify.skipped', { reason: plan.reason, head });
+    return 'done';
+  }
+  // A resume does not test again what was already tested on this head.
+  const tested = new Set(verifiedProfiles(deps.store?.listStages(st.id) ?? [], head));
+  const todo = plan.profiles.filter((p) => !tested.has(p.name));
+  if (todo.length === 0) return 'done';
+  const round = st.rounds.verifyRuns + 1;
+  await patchState(ctx, { rounds: { ...ctx.st.rounds, verifyRuns: round } });
+  await setStage(ctx, 'verifying', `round ${round}`);
+  const summary = diffSummary(st.title, files);
+  const failed: { profile: string; results: QaOutcome['results'] }[] = [];
+  for (const profile of todo) {
+    const out = await testProfile(ctx, profile, plan.criteria, round, head, summary);
+    if (out.results.some((r) => r.result === 'fail')) {
+      failed.push({ profile: profile.name, results: out.results });
+    }
+  }
+  if (failed.length === 0) return 'done';
+
+  const criteria = [
+    ...new Set(
+      failed.flatMap((f) => f.results.filter((r) => r.result === 'fail')).map((r) => r.criterion),
+    ),
+  ];
+  const used = ctx.st.rounds.verifyFix - ctx.fixBase.verifyFix;
+  if (used >= ctx.verifyConfig.maxVerifyRounds) {
+    throw new Halt(
+      'blocked',
+      `Still failing after ${used} fix round(s): ${criteria.join('; ')}`,
+      true,
+    );
+  }
+  const n = ctx.st.rounds.verifyFix + 1;
+  await patchState(ctx, { rounds: { ...ctx.st.rounds, verifyFix: n } });
+  const findings = failed.flatMap((f) =>
+    verifyFindings(f.results, f.profile, head, `e2e_${f.profile}`),
+  );
+  const findingsRound = VERIFY_ROUND_BASE + round;
+  ctx.rec.recordFindings(findingsRound, findings, () => 'auto_fix');
+  const file = await writeArtifact(ctx.runDir, `inputs/verify-failures-${n}.json`, findings);
+  await fixTurn(ctx, 'verify-fix', n, file.path, {});
+  for (const f of findings) {
+    ctx.rec.setFindingStatus(findingsRound, f.id, 'fixed', 'Sent back to the implementer');
+  }
+  return 'fixed';
+}
+
+/** Why a profile could not be tested, in plain words; anything else is not ours to explain. */
+function verifyHalt(ctx: Ctx, profile: string, e: unknown): unknown {
+  // A cancel or a shutdown stops the work: its own handling explains the end.
+  if (ctx.input.signal?.aborted) return e;
+  if (e instanceof EnvironmentError) {
+    const first = e.logTail
+      .split('\n')
+      .find((l) => l.trim() !== '')
+      ?.trim()
+      .slice(0, 200);
+    const why = first ? `${first}…` : e.message;
+    return new Halt(
+      'blocked',
+      `Couldn't start the ${profile} test environment: ${why} (log: ${e.logPath})`,
+    );
+  }
+  if (e instanceof QaError) {
+    const what = {
+      driver_missing: "a tool it needs isn't available",
+      agent_failed: 'the tester stopped before it finished',
+      timeout: 'the tester ran out of time',
+    }[e.code];
+    return new Halt('blocked', `Couldn't test the ${profile} setup: ${what}. ${e.message}`);
+  }
+  return e;
+}
+
+/** `withEnvironment`, or the same lifecycle around an injected `startEnvironment` (tests). */
+async function inEnvironment<T>(
+  ctx: Ctx,
+  o: StartEnvironmentOptions,
+  fn: (env: EnvironmentHandle) => Promise<T>,
+): Promise<T> {
+  const start = ctx.deps.verify?.startEnvironment;
+  if (!start) return withEnvironment(o, fn);
+  const env = await start(o);
+  try {
+    return await fn(env);
+  } finally {
+    await env.stop().catch((e: Error) => ctx.rec.event('verify.stop_failed', { error: e.message }));
+  }
+}
+
+/** One profile's environment and QA agent, as one recorded `verify` stage execution. */
+async function testProfile(
+  ctx: Ctx,
+  profile: VerifyProfile,
+  criteria: string[],
+  round: number,
+  head: string,
+  summary: string,
+): Promise<QaOutcome> {
+  const { deps, st, input } = ctx;
+  const v = deps.verify;
+  const dir = join(ctx.runDir, 'verify', `round-${round}`, profile.name);
+  await mkdir(dir, { recursive: true });
+  const qa = v?.runQaAgent ?? runQaAgent;
+  const start: StartEnvironmentOptions = {
+    runId: st.id,
+    profile,
+    worktree: st.worktreePath,
+    dir,
+    ...(v?.database ? { database: v.database } : {}),
+    ...(input.signal ? { signal: input.signal } : {}),
+  };
+  return inStage(
+    ctx,
+    'verify',
+    round,
+    { headSha: head, profile: profile.name },
+    async () => {
+      try {
+        const out = await inEnvironment(ctx, start, (env) =>
+          abortable(
+            qa({
+              adapter: v?.adapter ?? deps.adapter,
+              runId: st.id,
+              profile,
+              env,
+              drivers: v?.drivers ?? {},
+              criteria,
+              diffSummary: summary,
+              planPath: st.planPath === '' ? null : st.planPath,
+              worktree: st.worktreePath,
+              dir,
+              headSha: head,
+              model: ctx.verifyConfig.model,
+              timeoutMs: ctx.verifyConfig.timeoutMs,
+              signal: input.signal,
+            }),
+            input.signal,
+          ),
+        );
+        ctx.rec.recordVerifyResults(round, head, profile.name, out.results);
+        ctx.rec.event('verify.result', {
+          profile: profile.name,
+          round,
+          head,
+          ...countResults(out.results),
+          reportPath: out.reportPath,
+          problems: out.problems,
+        });
+        return out;
+      } catch (e) {
+        throw verifyHalt(ctx, profile.name, e);
+      }
+    },
+    (out) => {
+      const n = countResults(out.results);
+      return {
+        state: n.fail > 0 ? 'failed' : 'succeeded',
+        output: { profile: profile.name, ...n, reportPath: out.reportPath, problems: out.problems },
+      };
+    },
+  );
+}
+
 /** Stops the implementer process; the conversation can still be resumed later. */
 async function stopSession(ctx: Ctx): Promise<void> {
   if (!ctx.session) return;
@@ -1314,13 +1544,29 @@ async function restForReview(ctx: Ctx, note: string | null): Promise<void> {
     ctx.st.prNumber !== null
       ? `https://github.com/${ctx.st.owner}/${ctx.st.repo}/pull/${ctx.st.prNumber}`
       : null;
+  const base = pr
+    ? `${ctx.st.title} is ready for review: ${pr}`
+    : `${ctx.st.title} is ready for review.`;
+  const tested = await testedSummary(ctx);
   ctx.rec.openDecision(
     'final_review',
     FINAL_REVIEW_TITLE,
-    pr ? `${ctx.st.title} is ready for review: ${pr}` : `${ctx.st.title} is ready for review.`,
+    tested ? `${base}\n${tested}` : base,
     null,
     FINAL_REVIEW_OPTIONS,
   );
+}
+
+/** The final review's line about testing, from what was stored for the current head. */
+async function testedSummary(ctx: Ctx): Promise<string | null> {
+  try {
+    const head = await ctx.deps.git.headSha(ctx.st.worktreePath);
+    const { plan } = await verifyPlanFor(ctx, head);
+    return testedLine(ctx.rec.listVerifyResults(), head, plan);
+  } catch {
+    // The line is a courtesy: the review item matters more.
+    return null;
+  }
 }
 
 const CI_GAP_OPTIONS: DecisionOption[] = [
@@ -1353,7 +1599,7 @@ async function publishAndWait(ctx: Ctx, opts: { startAtCi?: boolean } = {}): Pro
       renderCiFailures(failure.checks, failure.head, ctx.lastChecks?.results ?? []),
     );
     await fixTurn(ctx, 'ci-fix', n, file.path, {});
-    await verifyLoop(ctx);
+    await reviewAndVerify(ctx);
   }
 }
 
@@ -1584,7 +1830,9 @@ const resumeSteps: ResumeSteps = {
   judgeTurn,
   inStage,
   turnEnded,
-  verifyLoop,
+  reviewLoop,
+  reviewAndVerify,
+  verifyStage,
   finishRun,
   publishAndWait,
   restForReview,
@@ -1715,7 +1963,7 @@ export async function continueRun(
     const duties = feedbackDuties(env, ctx, items);
     const report = await fixTurn(ctx, 'feedback', n, file.path, duties.extra);
     await duties.after(report);
-    await verifyLoop(ctx);
+    await reviewAndVerify(ctx);
     await finishRun(ctx);
   } catch (e) {
     if (ctx) {

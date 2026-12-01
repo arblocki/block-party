@@ -65,6 +65,10 @@ export type StageKind =
   | 'resume-commit'
   | 'checks'
   | 'review'
+  /** One QA agent run against one running environment (one verify profile). */
+  | 'verify'
+  /** A turn that fixes what the QA agent found not working. */
+  | 'verify-fix'
   | 'publish'
   | 'wait-ci'
   | 'plan';

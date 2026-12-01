@@ -260,6 +260,80 @@ describe('resumePoint', () => {
   });
 });
 
+describe('resumePoint: verify', () => {
+  const verified = (profile: string, head = HEAD, state: StageEvidence['state'] = 'succeeded') =>
+    st('verify', 1, state, { headSha: head, profile });
+  const base = [st('implement', 1), checks(), review()];
+
+  it('verifies when the review accepted the head and no verify row exists', () => {
+    expect(resumePoint(ev({ stages: base, verifyApplies: true, verifyProfiles: ['web'] }))).toEqual(
+      { kind: 'verify' },
+    );
+  });
+
+  it('verifies again when it only succeeded on an older head', () => {
+    const stages = [...base, verified('web', OTHER)];
+    expect(resumePoint(ev({ stages, verifyApplies: true, verifyProfiles: ['web'] }))).toEqual({
+      kind: 'verify',
+    });
+  });
+
+  it('verifies again when the test on this head failed or was cut short', () => {
+    for (const state of ['failed', 'blocked', 'cancelled'] as const) {
+      const stages = [...base, verified('web', HEAD, state)];
+      expect(resumePoint(ev({ stages, verifyApplies: true, verifyProfiles: ['web'] })).kind).toBe(
+        'verify',
+      );
+    }
+  });
+
+  it('publishes when every profile succeeded on this head', () => {
+    const stages = [...base, verified('web'), verified('api')];
+    expect(
+      resumePoint(ev({ stages, verifyApplies: true, verifyProfiles: ['web', 'api'] })),
+    ).toEqual({ kind: 'publish' });
+  });
+
+  it('verifies when only some profiles succeeded on this head', () => {
+    const stages = [...base, verified('web')];
+    expect(
+      resumePoint(ev({ stages, verifyApplies: true, verifyProfiles: ['web', 'api'] })).kind,
+    ).toBe('verify');
+  });
+
+  it('does not verify when it does not apply, or the head was already pushed', () => {
+    expect(resumePoint(ev({ stages: base, verifyApplies: false })).kind).toBe('publish');
+    const pushed = [...base, publish()];
+    expect(
+      resumePoint(ev({ stages: pushed, prNumber: 7, verifyApplies: true, verifyProfiles: ['web'] }))
+        .kind,
+    ).toBe('wait_ci');
+  });
+
+  it('verifies before resting for review when publishing is off', () => {
+    expect(
+      resumePoint(
+        ev({ stages: base, publish: false, verifyApplies: true, verifyProfiles: ['web'] }),
+      ),
+    ).toEqual({ kind: 'verify' });
+  });
+
+  it('resumes an interrupted verify-fix turn like any other turn', () => {
+    const stages = [...base, verified('web', HEAD, 'failed'), st('verify-fix', 1, 'running')];
+    expect(
+      resumePoint(
+        ev({ stages, verifyApplies: true, verifyProfiles: ['web'], reportPending: true }),
+      ),
+    ).toEqual({
+      kind: 'turn',
+      turnKind: 'verify-fix',
+      n: 1,
+      reportPending: true,
+      dirtyFiles: [],
+    });
+  });
+});
+
 describe('fixBaseOf', () => {
   it('does not count a resumed turn as another round', () => {
     expect(
@@ -270,7 +344,7 @@ describe('fixBaseOf', () => {
         st('review-fix', 1),
         st('feedback', 1),
       ]),
-    ).toEqual({ checkFix: 1, reviewFix: 1, ciFix: 0 });
+    ).toEqual({ checkFix: 1, reviewFix: 1, ciFix: 0, verifyFix: 0 });
   });
 
   it('is zero without a send-back', () => {
@@ -278,6 +352,7 @@ describe('fixBaseOf', () => {
       checkFix: 0,
       reviewFix: 0,
       ciFix: 0,
+      verifyFix: 0,
     });
   });
 
@@ -288,9 +363,10 @@ describe('fixBaseOf', () => {
         st('review-fix', 1),
         st('review-fix', 2),
         st('ci-fix', 1),
+        st('verify-fix', 1),
         st('feedback', 1),
         st('check-fix', 2),
       ]),
-    ).toEqual({ checkFix: 1, reviewFix: 2, ciFix: 1 });
+    ).toEqual({ checkFix: 1, reviewFix: 2, ciFix: 1, verifyFix: 1 });
   });
 });

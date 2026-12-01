@@ -707,7 +707,15 @@ export function createRunManager(opts: RunManagerOptions): RunManager {
             planPath: planFile ?? '',
             planHash: parsed?.ok ? parsed.plan.contentHash : '',
             implementer: null,
-            rounds: { checkFix: 0, reviewFix: 0, ciFix: 0, feedback: 0, checkRuns: 0 },
+            rounds: {
+              checkFix: 0,
+              reviewFix: 0,
+              ciFix: 0,
+              feedback: 0,
+              checkRuns: 0,
+              verifyFix: 0,
+              verifyRuns: 0,
+            },
           },
           stored,
         );

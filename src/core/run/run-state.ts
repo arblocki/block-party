@@ -49,6 +49,10 @@ export const RunStateSchema = z.strictObject({
     feedback: z.number().int().default(0),
     /** Local CI runs so far (the round of the next `checks` stage). */
     checkRuns: z.number().int().default(0),
+    /** Fix turns that answered what the QA agent found not working. */
+    verifyFix: z.number().int().default(0),
+    /** Verify rounds so far (the round of the next `verify` stage). */
+    verifyRuns: z.number().int().default(0),
   }),
   prNumber: z.number().int().nullable(),
   createdAt: z.string(),

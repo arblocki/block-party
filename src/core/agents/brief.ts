@@ -60,6 +60,13 @@ GitHub CI failed on a commit that passed local CI, so look for what differs (env
 versions, missing checks). Commit the fix, and leave \`findingResolutions\` empty.
 <!-- /ci-fix -->
 
+<!-- verify-fix -->
+If the file lists things a tester found not working (a \`verify-fix\` round), each entry says
+which acceptance criterion failed, what the tester saw and where its evidence is. The tester
+used the running application, so reproduce it that way when you can. Fix the cause in the
+code, not the symptom, commit it, and leave \`findingResolutions\` empty.
+<!-- /verify-fix -->
+
 Prior rulings by your human are in \`{{rulingsPath}}\`; don't relitigate them.
 
 ## When you're done
@@ -88,7 +95,7 @@ export interface BriefVars {
   checkCommands: string;
   stage: 'implement' | 'fix';
   /** The kind of fix turn; the CI-failure paragraph is only in a `ci-fix` brief. */
-  kind?: 'check-fix' | 'review-fix' | 'ci-fix' | 'feedback';
+  kind?: 'check-fix' | 'review-fix' | 'ci-fix' | 'verify-fix' | 'feedback';
   round?: number;
   findingsPath?: string;
   rulingsPath?: string;
@@ -114,10 +121,11 @@ function removeFixSection(text: string): string {
 }
 
 const CI_FIX_SECTION = /<!-- ci-fix -->\n([\s\S]*?)\n<!-- \/ci-fix -->\n\n/;
+const VERIFY_FIX_SECTION = /<!-- verify-fix -->\n([\s\S]*?)\n<!-- \/verify-fix -->\n\n/;
 
-/** Keeps the CI-failure paragraph for a `ci-fix` turn and drops it (with its markers) otherwise. */
-function applyCiFix(text: string, keep: boolean): string {
-  return text.replace(CI_FIX_SECTION, (_m, body: string) => (keep ? `${body}\n\n` : ''));
+/** Keeps a kind's paragraph (CI failures, failed tests) for its own turn; drops it otherwise. */
+function applyKindSection(text: string, section: RegExp, keep: boolean): string {
+  return text.replace(section, (_m, body: string) => (keep ? `${body}\n\n` : ''));
 }
 
 /**
@@ -129,7 +137,15 @@ export function renderBrief(vars: BriefVars): string {
   text =
     vars.stage === 'implement'
       ? removeFixSection(text)
-      : applyCiFix(text.replace(FIX_HEADING, '## Fix round'), vars.kind === 'ci-fix');
+      : applyKindSection(
+          applyKindSection(
+            text.replace(FIX_HEADING, '## Fix round'),
+            CI_FIX_SECTION,
+            vars.kind === 'ci-fix',
+          ),
+          VERIFY_FIX_SECTION,
+          vars.kind === 'verify-fix',
+        );
   const values = vars as unknown as Record<string, unknown>;
   return text.replace(/\{\{(\w+)\}\}/g, (_match, name: string) => {
     const v = values[name];

@@ -35,7 +35,15 @@ beforeEach(() => {
     planPath: '/p',
     planHash: 'h',
     implementer: null,
-    rounds: { checkFix: 0, reviewFix: 0, ciFix: 0, feedback: 0, checkRuns: 0 },
+    rounds: {
+      checkFix: 0,
+      reviewFix: 0,
+      ciFix: 0,
+      feedback: 0,
+      checkRuns: 0,
+      verifyFix: 0,
+      verifyRuns: 0,
+    },
     ownerPid: null,
     ownerHost: null,
   });

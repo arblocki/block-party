@@ -12,6 +12,7 @@ import type {
   RunStore,
   StageKind,
   StageState,
+  VerifyResultRow,
 } from '../store/runs.js';
 import type { RunLog } from './events.js';
 import type { RunState } from './run-state.js';
@@ -230,6 +231,25 @@ export class RunRecorder {
   /** The run's finding rows; empty without a store (or when it fails). */
   listFindings(): FindingRow[] {
     return this.withRun('listFindings', (s, runId) => s.listFindings(runId)) ?? [];
+  }
+
+  /** Stores one profile's verify results under the open `verify` stage execution. */
+  recordVerifyResults(
+    round: number,
+    sha: string,
+    profile: string,
+    results: Parameters<RunStore['recordVerifyResults']>[5],
+  ): void {
+    const stageId = this.stageId;
+    if (stageId === null) return;
+    this.withRun('recordVerifyResults', (s, runId) =>
+      s.recordVerifyResults(runId, stageId, round, sha, profile, results),
+    );
+  }
+
+  /** The run's verify result rows; empty without a store (or when it fails). */
+  listVerifyResults(): VerifyResultRow[] {
+    return this.withRun('listVerifyResults', (s, runId) => s.listVerifyResults(runId)) ?? [];
   }
 
   /** Dismisses the run's open optioned decisions; call when the run has ended. */

@@ -1,4 +1,5 @@
-import { appendFileSync, mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
+import { spawn } from 'node:child_process';
+import { appendFileSync, existsSync, mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -49,7 +50,15 @@ function addRun(id: string, over: Partial<RunInput> = {}) {
     planPath: '/p',
     planHash: 'h',
     implementer: null,
-    rounds: { checkFix: 0, reviewFix: 0, ciFix: 0, feedback: 0, checkRuns: 0 },
+    rounds: {
+      checkFix: 0,
+      reviewFix: 0,
+      ciFix: 0,
+      feedback: 0,
+      checkRuns: 0,
+      verifyFix: 0,
+      verifyRuns: 0,
+    },
     ownerPid: DEAD,
     ownerHost: HOST,
     ...over,
@@ -64,7 +73,70 @@ const reconcile = () =>
     now: () => new Date('2026-01-01T00:00:00.000Z'),
   });
 
+/** A real process group, as a verify environment makes one, with its pid file in `dir`. */
+function startFakeEnvironment(dir: string): number {
+  mkdirSync(dir, { recursive: true });
+  const child = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], {
+    detached: true,
+    stdio: 'ignore',
+  });
+  child.unref();
+  writeFileSync(join(dir, 'env.pid'), String(child.pid));
+  return child.pid!;
+}
+
+const groupAlive = (pid: number): boolean => {
+  try {
+    process.kill(-pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+};
+
 describe('reconcileRuns', () => {
+  it('stops the test environment a dead server left behind, and only for runs it handles', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'bp-reconcile-env-'));
+    const deadDir = join(root, 'dead');
+    const liveDir = join(root, 'live');
+    const deadEnv = join(deadDir, 'verify', 'round-1', 'web');
+    const liveEnv = join(liveDir, 'verify', 'round-2', 'web');
+    const pidDead = startFakeEnvironment(deadEnv);
+    const pidLive = startFakeEnvironment(liveEnv);
+    try {
+      addRun('r20260101-dead00', { stage: 'verifying', runDir: deadDir });
+      addRun('r20260101-live00', { stage: 'verifying', runDir: liveDir, ownerPid: LIVE });
+      expect(await reconcile()).toEqual(['r20260101-dead00']);
+      expect(groupAlive(pidDead)).toBe(false);
+      expect(existsSync(join(deadEnv, 'env.pid'))).toBe(false);
+      expect(store.runs.getRun('r20260101-dead00')!.stage).toBe('interrupted');
+      expect(store.runs.listEvents('r20260101-dead00').map((e) => e.type)).toEqual([
+        'verify.environment_killed',
+        'run.interrupted',
+      ]);
+      // The live run's environment is not ours to touch.
+      expect(groupAlive(pidLive)).toBe(true);
+      expect(existsSync(join(liveEnv, 'env.pid'))).toBe(true);
+    } finally {
+      for (const pid of [pidDead, pidLive]) {
+        try {
+          process.kill(-pid, 'SIGKILL');
+        } catch {
+          // Already gone.
+        }
+      }
+    }
+  });
+
+  it('marks a run that was verifying interrupted like any active stage', async () => {
+    addRun('r20260101-verify', { stage: 'verifying', stageNote: 'round 1' });
+    expect(await reconcile()).toEqual(['r20260101-verify']);
+    expect(store.runs.getRun('r20260101-verify')!.stage).toBe('interrupted');
+    expect(store.runs.listDecisions({ runId: 'r20260101-verify' })[0]!.body).toContain(
+      'while verifying',
+    );
+  });
+
   it('marks an active run whose local owner is gone interrupted, with an event and decision', async () => {
     addRun('r20260101-aaaaaa');
     expect(await reconcile()).toEqual(['r20260101-aaaaaa']);
@@ -113,7 +185,15 @@ describe('reconcileRuns', () => {
       implementer: null,
       planner: null,
       sessionEnded: false,
-      rounds: { checkFix: 0, reviewFix: 0, ciFix: 0, feedback: 0, checkRuns: 0 },
+      rounds: {
+        checkFix: 0,
+        reviewFix: 0,
+        ciFix: 0,
+        feedback: 0,
+        checkRuns: 0,
+        verifyFix: 0,
+        verifyRuns: 0,
+      },
       prNumber: null,
       createdAt: 't',
       updatedAt: 't',
@@ -447,7 +527,15 @@ describe('reconcile of queued runs', () => {
         planPath: '',
         planHash: '',
         implementer: null,
-        rounds: { checkFix: 0, reviewFix: 0, ciFix: 0, feedback: 0, checkRuns: 0 },
+        rounds: {
+          checkFix: 0,
+          reviewFix: 0,
+          ciFix: 0,
+          feedback: 0,
+          checkRuns: 0,
+          verifyFix: 0,
+          verifyRuns: 0,
+        },
       },
       queuedEntry,
     );

@@ -6,6 +6,7 @@ import type { ImplementerSession, ImplementerStartInput } from '../agents/types.
 import type { ChecksConfig } from '../checks/config.js';
 import type { ChecksRunResult } from '../checks/run.js';
 import { ReviewerOutputSchema } from '../reviewer/findings.js';
+import { loadVerifyConfig, resolveVerifyConfig, type VerifyConfig } from '../verify/config.js';
 import { RunConfigSchema, type RunConfig } from './config.js';
 import { runDir as defaultRunDir } from './paths.js';
 import { canResume, isResting } from './machine.js';
@@ -30,6 +31,8 @@ export interface Ctx {
   plan: Plan;
   planPath: string;
   checks: ChecksConfig;
+  /** The project's verify profiles (none when it has no `verify:` section). */
+  verifyConfig: VerifyConfig;
   reportPath: string;
   start: Omit<ImplementerStartInput, 'prompt'>;
   briefBase: Omit<
@@ -49,7 +52,7 @@ export interface Ctx {
   reports: TurnReport[];
   lastChecks?: ChecksRunResult;
   /** Fix rounds already used when this pass began: the caps count from here. */
-  fixBase: { checkFix: number; reviewFix: number; ciFix: number };
+  fixBase: { checkFix: number; reviewFix: number; ciFix: number; verifyFix: number };
   rulingsWritten: boolean;
   /** The commit range of the latest fix turn, for judging how broad it was. */
   lastFix?: { from: string; to: string };
@@ -114,11 +117,13 @@ export interface BuildCtxInput {
   runDir: string;
   plan: Plan;
   checks: ChecksConfig;
+  verifyConfig?: VerifyConfig;
 }
 
 /** Assembles the context for a run whose state, plan and checks are already known. */
 export function buildCtx(b: BuildCtxInput): Ctx {
   const { input, deps, rec, st, runDir, plan, checks } = b;
+  const verifyConfig = b.verifyConfig ?? resolveVerifyConfig(undefined);
   const { config } = input;
   const perms = implementerPermissions(
     checks.required.map((c) => c.run),
@@ -134,6 +139,7 @@ export function buildCtx(b: BuildCtxInput): Ctx {
     plan,
     planPath: st.planPath,
     checks,
+    verifyConfig,
     reportPath: join(runDir, 'report.json'),
     start: {
       runId: st.id,
@@ -183,6 +189,7 @@ export function buildCtx(b: BuildCtxInput): Ctx {
       checkFix: st.rounds.checkFix,
       reviewFix: st.rounds.reviewFix,
       ciFix: st.rounds.ciFix,
+      verifyFix: st.rounds.verifyFix,
     },
     rulingsWritten: false,
     rulings: [],
@@ -358,7 +365,17 @@ export async function loadContext(
   const common = { repo: st.repoPath, baseRef: st.baseRef, title: st.title, config, signal };
   const input: RunInput =
     description !== null ? { ...common, description } : { ...common, planFile: st.planPath };
-  const ctx = buildCtx({ input, deps, rec, st, runDir, plan, checks: loaded.config });
+  const verifyConfig = loadVerifyConfig(st.repoPath);
+  const ctx = buildCtx({
+    input,
+    deps,
+    rec,
+    st,
+    runDir,
+    plan,
+    checks: loaded.config,
+    verifyConfig,
+  });
   ctx.rounds = await loadRounds(runDir);
   rec.attach(runId);
   applyStoredStatuses(ctx.rounds, rec.listFindings());

@@ -77,6 +77,7 @@ export const TURN_KINDS: readonly string[] = [
   'check-fix',
   'review-fix',
   'ci-fix',
+  'verify-fix',
   'feedback',
   'resume-commit',
 ];

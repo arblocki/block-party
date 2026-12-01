@@ -68,7 +68,15 @@ function createRow() {
     planPath: '/p',
     planHash: 'h',
     implementer: null,
-    rounds: { checkFix: 0, reviewFix: 0, ciFix: 0, feedback: 0, checkRuns: 0 },
+    rounds: {
+      checkFix: 0,
+      reviewFix: 0,
+      ciFix: 0,
+      feedback: 0,
+      checkRuns: 0,
+      verifyFix: 0,
+      verifyRuns: 0,
+    },
     ownerPid: process.pid,
     ownerHost: 'h',
   });
@@ -641,7 +649,15 @@ function deferred<T = void>(): Deferred<T> {
 }
 
 describe('RunManager limits and queue', () => {
-  const ZEROS = { checkFix: 0, reviewFix: 0, ciFix: 0, feedback: 0, checkRuns: 0 };
+  const ZEROS = {
+    checkFix: 0,
+    reviewFix: 0,
+    ciFix: 0,
+    feedback: 0,
+    checkRuns: 0,
+    verifyFix: 0,
+    verifyRuns: 0,
+  };
   let counter = 0;
   const newId = () => `r20260101-b${String(++counter).padStart(5, '0')}`;
   beforeEach(() => {
@@ -1458,7 +1474,15 @@ describe('RunManager.withProjectLock', () => {
         planPath: '',
         planHash: '',
         implementer: null,
-        rounds: { checkFix: 0, reviewFix: 0, ciFix: 0, feedback: 0, checkRuns: 0 },
+        rounds: {
+          checkFix: 0,
+          reviewFix: 0,
+          ciFix: 0,
+          feedback: 0,
+          checkRuns: 0,
+          verifyFix: 0,
+          verifyRuns: 0,
+        },
         ownerPid: null,
         ownerHost: null,
       });
