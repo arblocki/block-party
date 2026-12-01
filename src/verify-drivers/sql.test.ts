@@ -7,6 +7,9 @@ import {
   describeSchema,
   listTables,
   MAX_ROWS,
+  ONE_STATEMENT,
+  readCursor,
+  type CursorLike,
   type QueryResult,
   runQuery,
   type SqlClient,
@@ -103,22 +106,6 @@ describe('runQuery', () => {
 });
 
 describe('runQuery with several statements and cursors', () => {
-  it('returns one result per statement, rows capped for each', async () => {
-    const f = (n: number) => ({
-      rows: Array.from({ length: n }, (_, i) => ({ i })),
-      rowCount: n,
-      fields: [{ name: 'i', dataTypeID: 23 }],
-    });
-    const client = {
-      query: async () => [f(250), f(1)] as never,
-    };
-    const r = (await runQuery(client, 'select 1; select 2')) as { statements: QueryResult[] };
-    expect(r.statements.map((x) => [x.rowCount, x.returnedRows, x.truncated])).toEqual([
-      [250, 200, true],
-      [1, 1, false],
-    ]);
-  });
-
   it('reads one statement through the cursor, 201 rows at most', async () => {
     let asked = 0;
     const rows = Array.from({ length: 201 }, (_, i) => ({ i }));
@@ -131,20 +118,21 @@ describe('runQuery with several statements and cursors', () => {
         return { rows, rowCount: 201, fields: [] };
       },
     };
-    const r = (await runQuery(client, 'select', [])) as QueryResult;
+    const r = await runQuery(client, 'select', []);
     expect(asked).toBe(201);
     expect(r).toMatchObject({ returnedRows: 200, truncated: true, rowCount: null });
   });
 
-  it('falls back to a plain query when the text has several statements', async () => {
+  it('refuses several statements with a clear error', async () => {
     const client: SqlClient = {
-      query: async () => [{ rows: [], rowCount: 0, fields: [] }] as never,
+      query: async () => {
+        throw new Error('must not buffer');
+      },
       readRows: async () => {
         throw new Error('cannot insert multiple commands into a prepared statement');
       },
     };
-    const r = (await runQuery(client, 'a; b')) as { statements: QueryResult[] };
-    expect(r.statements).toHaveLength(1);
+    await expect(runQuery(client, 'a; b')).rejects.toThrow(ONE_STATEMENT);
   });
 
   it('passes other cursor errors on', async () => {
@@ -155,6 +143,41 @@ describe('runQuery with several statements and cursors', () => {
       },
     };
     await expect(runQuery(client, 'x')).rejects.toThrow('syntax error');
+  });
+});
+
+describe('readCursor', () => {
+  const result = { rowCount: 2, fields: [] };
+  const cursor = (over: Partial<CursorLike>): CursorLike => ({
+    read: (_n, cb) => cb(undefined, [{ a: 1 }, { a: 2 }]),
+    close: (cb) => cb(),
+    _result: result,
+    ...over,
+  });
+
+  it('reads and closes without dropping the connection', async () => {
+    let dead = 0;
+    const r = await readCursor(cursor({}), 201, () => dead++);
+    expect(r.rows).toHaveLength(2);
+    expect(dead).toBe(0);
+  });
+
+  it('gives up on a close that never finishes and drops the connection', async () => {
+    let dead = 0;
+    const r = await readCursor(cursor({ close: () => {} }), 201, () => dead++, { closeMs: 20 });
+    expect(r.rows).toHaveLength(2);
+    expect(dead).toBe(1);
+  });
+
+  it('times out a read that never returns and drops the connection', async () => {
+    let dead = 0;
+    await expect(
+      readCursor(cursor({ read: () => {}, close: () => {} }), 201, () => dead++, {
+        readMs: 20,
+        closeMs: 20,
+      }),
+    ).rejects.toThrow(/read timeout/);
+    expect(dead).toBe(1);
   });
 });
 
