@@ -8,3 +8,16 @@ checks:
     - { name: build, run: pnpm build }
   fix:
     - pnpm format
+verify:
+  profiles:
+    - name: web
+      when: ['src/web/**', 'src/server/**', 'src/core/**']
+      environment:
+        start: pnpm build && node dist/cli/index.js --no-open --port {port}
+        env:
+          BLOCK_PARTY_HOME: '{tmpDir}'
+          BLOCK_PARTY_TOKEN: '{secret}'
+        url: 'http://127.0.0.1:{port}/#token={secret}'
+        ready: { http: 'http://127.0.0.1:{port}/' }
+        timeoutMs: 240000
+      drivers: [browser]

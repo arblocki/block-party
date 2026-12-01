@@ -4079,6 +4079,32 @@ describe('verify stage', () => {
     expect(store.listVerifyResults(out.runId)).toEqual([]);
   });
 
+  it('blocks on a driver preflight message before the environment starts', async () => {
+    const f = fakeVerify();
+    f.verify.drivers = {
+      shell: {
+        name: 'shell',
+        mcpServer: () => null,
+        allowedTools: () => [],
+        promptHint: () => '',
+        preflight: async () =>
+          "The test browser isn't installed. Run: `npx playwright install chromium`",
+      },
+    };
+    const h = harness({
+      turns: [{}],
+      verifySection: { profiles: [webProfile()] },
+      verify: f.verify,
+    });
+    const out = await h.run();
+    expect(out.stage).toBe('blocked');
+    expect(out.note).toBe(
+      "The test browser isn't installed. Run: `npx playwright install chromium`",
+    );
+    expect(f.log.started).toEqual([]);
+    expect(f.log.qaCalls).toEqual([]);
+  });
+
   it('blocks with a plain reason when the tester fails, and still stops the environment', async () => {
     const store = openStore(':memory:').runs;
     const f = fakeVerify();

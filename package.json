@@ -28,6 +28,7 @@
     "@hono/node-server": "^2.1.5",
     "@octokit/graphql": "^9.0.5",
     "@octokit/rest": "^22.0.1",
+    "@playwright/mcp": "0.0.80",
     "@xterm/addon-fit": "^0.11.0",
     "@xterm/xterm": "^6.0.0",
     "better-sqlite3": "^13.0.3",
@@ -46,6 +47,7 @@
   },
   "devDependencies": {
     "@eslint/js": "^10.0.1",
+    "@modelcontextprotocol/sdk": "1.32.2",
     "@tailwindcss/vite": "^4.3.3",
     "@types/better-sqlite3": "^9.6.0",
     "@types/node": "^26.6.5",
