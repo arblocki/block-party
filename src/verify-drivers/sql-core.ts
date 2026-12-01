@@ -86,26 +86,85 @@ function shape(res: SqlResult, cursor: boolean): QueryResult {
   };
 }
 
+export const ONE_STATEMENT = 'One statement per query; run the statements separately.';
+
 /**
- * Runs the SQL. One statement is read through a cursor (capped at 200 rows, 201 read to see
- * whether there were more); several statements come back as `{ statements: [...] }`, one result
- * each, rows capped per statement.
+ * Runs one statement, read through a cursor when the client offers one (200 rows at most; 201
+ * are read to see whether there were more). Several statements are refused: they cannot use a
+ * cursor, and reading them whole would not be bounded.
  */
 export async function runQuery(
   client: SqlClient,
   sql: string,
   params?: unknown[],
-): Promise<QueryResult | { statements: QueryResult[] }> {
-  if (client.readRows) {
-    try {
-      return shape(await client.readRows(sql, params, MAX_ROWS + 1), true);
-    } catch (e) {
-      if (!/multiple commands/i.test(e instanceof Error ? e.message : String(e))) throw e;
+): Promise<QueryResult> {
+  if (!client.readRows) return shape(await client.query(sql, params), false);
+  try {
+    return shape(await client.readRows(sql, params, MAX_ROWS + 1), true);
+  } catch (e) {
+    if (/multiple commands/i.test(e instanceof Error ? e.message : String(e))) {
+      throw new Error(ONE_STATEMENT, { cause: e });
     }
+    throw e;
   }
-  const res = (await client.query(sql, params)) as SqlResult | SqlResult[];
-  if (Array.isArray(res)) return { statements: res.map((r) => shape(r, false)) };
-  return shape(res, false);
+}
+
+/** The part of a `pg-cursor` the driver uses. */
+export interface CursorLike {
+  read(n: number, cb: (err: Error | undefined, rows: Array<Record<string, unknown>>) => void): void;
+  close(cb: () => void): void;
+  _result: { rowCount: number | null; fields: Array<{ name: string; dataTypeID: number }> };
+}
+
+export const READ_TIMEOUT_MS = STATEMENT_TIMEOUT_MS + 5000;
+const CLOSE_TIMEOUT_MS = 2000;
+
+/**
+ * Reads up to `max` rows from a cursor with our own timeout (pg's `query_timeout` does not
+ * cover cursors). When the read times out, or the close never finishes (a dead connection
+ * never reaches ready-for-query), `onDead` is called so the caller drops the connection.
+ */
+export async function readCursor(
+  cursor: CursorLike,
+  max: number,
+  onDead: () => void,
+  timeouts: { readMs?: number; closeMs?: number } = {},
+): Promise<SqlResult> {
+  const readMs = timeouts.readMs ?? READ_TIMEOUT_MS;
+  const closeMs = timeouts.closeMs ?? CLOSE_TIMEOUT_MS;
+  let dead = false;
+  try {
+    let timer: NodeJS.Timeout | undefined;
+    const rows = await Promise.race([
+      new Promise<Array<Record<string, unknown>>>((resolve, reject) =>
+        cursor.read(max, (err, r) => (err ? reject(err) : resolve(r))),
+      ),
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => {
+          dead = true;
+          reject(new Error('Query read timeout'));
+        }, readMs);
+      }),
+    ]).finally(() => clearTimeout(timer));
+    return {
+      rows,
+      rowCount: cursor._result.rowCount ?? rows.length,
+      fields: cursor._result.fields ?? [],
+    };
+  } finally {
+    if (!dead) {
+      let timer: NodeJS.Timeout | undefined;
+      const closed = await Promise.race([
+        new Promise<boolean>((r) => cursor.close(() => r(true))),
+        new Promise<boolean>((r) => {
+          timer = setTimeout(() => r(false), closeMs);
+        }),
+      ]);
+      clearTimeout(timer);
+      if (!closed) dead = true;
+    }
+    if (dead) onDead();
+  }
 }
 
 const SYSTEM = `('pg_catalog', 'information_schema')`;

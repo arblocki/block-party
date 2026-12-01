@@ -62,6 +62,10 @@ export function pidAlive(pid: number): boolean {
   }
 }
 
+/** The server's own command line: the `block-party` bin, or its CLI entry (built or under tsx). */
+const BLOCK_PARTY_COMMAND =
+  /(?:^|[\s/])(?:block-party|dist\/cli\/index\.js|src\/cli\/index\.ts)(?=\s|$)/;
+
 /**
  * Removes the test databases a crashed server left behind. This store decides for the runs it
  * knows: a container stays only while its run is `verifying` under another live server (on this
@@ -83,7 +87,9 @@ export async function sweepLeftoverDatabases(opts: {
   const host = opts.hostname ?? osHostname();
   const self = opts.selfPid ?? process.pid;
   const run = opts.run ?? execRunner;
-  const commandOf = opts.commandOf ?? ((pid) => run('ps', ['-o', 'command=', '-p', String(pid)]));
+  const commandOf =
+    opts.commandOf ??
+    ((pid) => run('ps', ['-o', 'command=', '-p', String(pid)], { timeoutMs: 10_000 }));
   const otherLive = (pid: number | null): pid is number =>
     pid !== null && pid !== self && isAlive(pid);
   return sweepVerifyContainers(async (runId, containerPid) => {
@@ -94,7 +100,7 @@ export async function sweepLeftoverDatabases(opts: {
     }
     if (!otherLive(containerPid)) return false;
     try {
-      return /block-party|dist\/cli/.test(await commandOf(containerPid));
+      return BLOCK_PARTY_COMMAND.test(await commandOf(containerPid));
     } catch {
       return false;
     }

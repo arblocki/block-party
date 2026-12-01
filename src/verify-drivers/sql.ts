@@ -18,6 +18,8 @@ import {
   describeSchema,
   jsonSafe,
   listTables,
+  readCursor,
+  type CursorLike,
   runQuery,
   STATEMENT_TIMEOUT_MS,
   type SqlClient,
@@ -76,23 +78,16 @@ function connect(): Promise<pg.Client> {
 function sqlClient(c: pg.Client): SqlClient {
   return {
     query: (text, params) => c.query(text, params) as never,
-    async readRows(text, params, max) {
-      const cursor = c.query(new Cursor(text, params));
-      try {
-        const rows = await new Promise<Array<Record<string, unknown>>>((resolve, reject) =>
-          cursor.read(max, (err, r) => (err ? reject(err) : resolve(r))),
-        );
-        const result = (cursor as unknown as { _result: pg.QueryResult })._result;
-        return {
-          rows,
-          rowCount: result.rowCount ?? rows.length,
-          fields: result.fields ?? [],
-        };
-      } finally {
-        await new Promise<void>((r) => cursor.close(() => r()));
-      }
-    },
+    readRows: (text, params, max) =>
+      readCursor(c.query(new Cursor(text, params)) as unknown as CursorLike, max, dropClient),
   };
+}
+
+/** Ends the connection (the server cancels what it was running) so the next call reconnects. */
+function dropClient(): void {
+  const stuck = client;
+  client = null;
+  void stuck?.end().catch(() => {});
 }
 
 async function call(op: string, input: unknown, fn: (c: SqlClient) => Promise<unknown>) {
@@ -108,11 +103,7 @@ async function call(op: string, input: unknown, fn: (c: SqlClient) => Promise<un
     const message = e instanceof Error ? e.message : String(e);
     // A client-side timeout leaves the statement running on the server: dropping the
     // connection cancels it, and the next call connects afresh instead of queueing behind it.
-    if (/query read timeout/i.test(message)) {
-      const stuck = client;
-      client = null;
-      void stuck?.end().catch(() => {});
-    }
+    if (/query read timeout/i.test(message)) dropClient();
     n = log({ op, input, error: message });
     text = message;
   }

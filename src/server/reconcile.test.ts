@@ -718,6 +718,17 @@ describe('sweepLeftoverDatabases', () => {
     expect(await sweep(docker, async () => '/usr/bin/vim notes.txt')).toEqual(['c1', 'c2']);
   });
 
+  it.each([
+    ['node /home/u/.npm/bin/block-party 123', true],
+    ['node /x/node_modules/block-party/dist/cli/index.js', true],
+    ['node --import tsx src/cli/index.ts', true],
+    ['vim /home/u/block-party/notes.txt', false],
+    ['/usr/bin/vim block-party-notes', false],
+  ])('recognises the server by its command line: %s', async (cmd, kept) => {
+    const docker = fakeDocker([['c1', 'r-elsewhere', '4002']]);
+    expect(await sweep(docker, async () => cmd)).toEqual(kept ? [] : ['c1']);
+  });
+
   it('is a no-op when docker is absent', async () => {
     const run = async () => {
       throw new Error('docker: command not found');
