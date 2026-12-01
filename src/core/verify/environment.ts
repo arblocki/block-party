@@ -138,6 +138,23 @@ function tailOf(logPath: string): string {
   }
 }
 
+/** Explicit run values shared by the app, QA shell commands and inherited driver processes. */
+export function verificationEnv(
+  profile: VerifyProfile,
+  vars: Record<string, string>,
+): NodeJS.ProcessEnv {
+  return {
+    ...(vars.port ? { PORT: vars.port } : {}),
+    ...(vars.databaseUrl ? { DATABASE_URL: vars.databaseUrl } : {}),
+    ...Object.fromEntries(
+      Object.entries(profile.environment.env ?? {}).map(([k, v]) => [
+        k,
+        expandPlaceholders(v, vars),
+      ]),
+    ),
+  };
+}
+
 export async function startEnvironment(o: StartEnvironmentOptions): Promise<EnvironmentHandle> {
   const { profile, signal } = o;
   const env = profile.environment;
@@ -221,10 +238,8 @@ export async function startEnvironment(o: StartEnvironmentOptions): Promise<Envi
     if (url) vars.url = url;
     const childEnv: NodeJS.ProcessEnv = {
       ...(o.baseEnv ?? agentEnv(process.env)),
-      PORT: vars.port,
-      ...(db ? { DATABASE_URL: db.url } : {}),
+      ...verificationEnv(profile, vars),
     };
-    for (const [k, v] of Object.entries(env.env ?? {})) childEnv[k] = expandPlaceholders(v, vars);
     const readyHttp =
       env.ready && 'http' in env.ready ? expandPlaceholders(env.ready.http, vars) : null;
 

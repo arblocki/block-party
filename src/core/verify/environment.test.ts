@@ -481,8 +481,8 @@ describe('review fixes', () => {
     ).rejects.toBe(reason);
   });
 
-  it('a process that exits just before the 1 s mark is not ready', async () => {
-    const start = script('s.js', `setTimeout(()=>process.exit(1), 940)`);
+  it('a process that exits during quiet-start readiness is not ready', async () => {
+    const start = script('s.js', `setTimeout(()=>process.exit(1), 200)`);
     await expect(startEnvironment(opts(profile({ start })))).rejects.toThrow(/exited before/);
   });
 

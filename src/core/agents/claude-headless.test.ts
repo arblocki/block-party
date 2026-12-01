@@ -1,4 +1,7 @@
 import { mkdtemp, readFile, writeFile } from 'node:fs/promises';
+import { existsSync, readFileSync } from 'node:fs';
+import { spawn } from 'node:child_process';
+import { createRequire } from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -65,6 +68,62 @@ const make = (proc: FakeProc | ((n: number) => FakeProc), events?: HeadlessEvent
 };
 
 describe('createHeadlessClaude', () => {
+  it('reaps a detached MCP target when QA exits before its driver finishes shutdown', async () => {
+    const pidFile = path.join(dir, 'target-pids.json');
+    let qaPid: number | undefined;
+    const adapter = createHeadlessClaude({
+      claudeBin: process.execPath,
+      spawnFn: (command, args, options) => {
+        const child = spawn(
+          command,
+          [
+            '--import',
+            createRequire(import.meta.url).resolve('tsx'),
+            path.join(import.meta.dirname, '../../verify-drivers/fixtures/shutdown-parent.ts'),
+            ...args,
+          ],
+          { ...options, stdio: ['pipe', 'pipe', 'pipe'] },
+        );
+        qaPid = child.pid;
+        return child;
+      },
+    });
+    try {
+      await adapter.start({
+        ...input,
+        role: 'qa',
+        cwd: dir,
+        timeoutMs: 5000,
+        env: { PID_FILE: pidFile, INITIALIZE_TARGET: '1', EXIT_QA_ON_CONNECT: '1' },
+      });
+      const pids = JSON.parse(readFileSync(pidFile, 'utf8')) as { target: number; child: number };
+      for (const pid of [pids.target, pids.child]) expect(() => process.kill(pid, 0)).toThrow();
+      expect(existsSync(path.join(dir, 'qa-process.json'))).toBe(false);
+      expect(existsSync(path.join(dir, 'mcp-target-process.json'))).toBe(false);
+    } finally {
+      if (qaPid) {
+        try {
+          process.kill(-qaPid, 'SIGKILL');
+        } catch {
+          /* already gone */
+        }
+      }
+      if (existsSync(pidFile)) {
+        const pids = JSON.parse(readFileSync(pidFile, 'utf8')) as { target: number; child: number };
+        try {
+          process.kill(-pids.target, 'SIGKILL');
+        } catch {
+          /* already gone */
+        }
+        try {
+          process.kill(pids.child, 'SIGKILL');
+        } catch {
+          /* already gone */
+        }
+      }
+    }
+  });
+
   it('calls onActivity as stream events arrive', async () => {
     const { adapter } = make({ stdout: init + result() });
     let n = 0;
@@ -138,6 +197,24 @@ describe('createHeadlessClaude', () => {
     expect(c.env?.OPENROUTER_API_KEY).toBeUndefined();
     expect(c.env?.BLOCK_PARTY_HOME).toBe('/data');
     expect(c.env?.KEEP_ME).toBe('y');
+  });
+
+  it('applies scrubbed session env to start and resume without leaking it to another session', async () => {
+    vi.stubEnv('DATABASE_URL', 'postgres://production');
+    const { adapter, calls } = make({ stdout: init + result() });
+    const scoped = {
+      ...input,
+      env: { DATABASE_URL: 'postgres://ephemeral', PORT: '4321', GITHUB_TOKEN: 'secret' },
+    };
+    const { session } = await adapter.start(scoped);
+    await adapter.send(session, scoped, 'again');
+    await adapter.start(input);
+    for (const c of calls.slice(0, 2)) {
+      expect(c.env?.DATABASE_URL).toBe('postgres://ephemeral');
+      expect(c.env?.PORT).toBe('4321');
+      expect(c.env?.GITHUB_TOKEN).toBeUndefined();
+    }
+    expect(calls[2]!.env?.DATABASE_URL).toBe('postgres://production');
   });
 
   it('passes --mcp-config and --strict-mcp-config only when mcpConfigPath is set', async () => {

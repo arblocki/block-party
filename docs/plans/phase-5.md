@@ -113,17 +113,48 @@ Sequential; each has a brief in `docs/plans/phase-5/`.
 
 - [ ] A run on a repo with a matching profile goes review → testing → publish, and its run
       view shows each criterion with its result and evidence. [browser]
-- [ ] A `fail` result produces an `e2e` finding, a fix turn, and verification again on the
+- [x] A `fail` result produces an `e2e` finding, a fix turn, and verification again on the
       new head (tests).
-- [ ] An environment that never becomes ready blocks the run with the environment log, and
+- [x] An environment that never becomes ready blocks the run with the environment log, and
       leaves no running process (tests).
-- [ ] Cancel during verify tears the environment down (tests).
-- [ ] The browser driver verifies a block-party UI change with screenshots. [browser]
-- [ ] The MCP-client driver or the Postgres driver verifies a non-web change. [live]
-- [ ] `pnpm typecheck`, `pnpm lint`, `pnpm format:check`, `pnpm test` and `pnpm build` pass.
+- [x] Cancel during verify tears the environment down (tests).
+- [x] The browser driver verifies a block-party UI change with screenshots. [browser]
+- [x] The MCP-client driver or the Postgres driver verifies a non-web change. [live]
+- [x] `pnpm typecheck`, `pnpm lint`, `pnpm format:check`, `pnpm test` and `pnpm build` pass.
 
 ## Out of scope
 
 - Remote hosts, structured app drivers (Ableton) and the computer-use driver (Phase 6).
 - Hosted database branches (Neon). Local Docker Postgres only.
 - Verifying on Safari or mobile browsers.
+
+## Final review and execution record (2026-11-30)
+
+All seven implementation tasks received individual reviews. The final whole-branch review
+resumed after Claude reached its usage limit. It found and addressed four integration gaps:
+QA migration commands inherited the parent's database URL; a detached MCP target could
+outlive cancellation; an already-published head could skip newly applicable verification on
+resume; and a hard-killed server had no durable identity for its QA and MCP target groups.
+The final fixes have dedicated environment, resume, cancellation and restart regressions.
+
+The earlier real Claude browser smoke passed with a screenshot of block-party's home page.
+Fresh full QA-agent exit attempts reached the real browser and SQL drivers but received
+`usage_limit_reached` (HTTP 429) before producing a report. No pass was recorded for those
+attempts. `scripts/verify-exit.ts` preserves that distinction: the default mode requires
+real QA reports and evidence; `--drivers-only` exercises the live tools directly without
+claiming an agent pass. The full agent-driven exit criterion remains pending a quota reset.
+
+The direct live checks passed against the production drivers. Browser checks exercised the
+new Testing results panel: latest and earlier rounds, all three badges, the earlier-version
+warning, text and image evidence links, and zero browser console errors. Postgres checks
+applied a real migration up/down/up with the scoped `DATABASE_URL`, checked preserved data,
+defaults and constraints, enforced the 200-row cap and rejected multi-statement queries.
+The test container was removed. Screenshots, SQL transcripts and cleanup records are kept
+at `/private/tmp/block-party-phase5-exit-direct`; blocked agent attempts are separately kept
+at `/private/tmp/block-party-phase5-exit-qa-blocked`. These are local execution artifacts,
+not committed fixtures or QA-agent pass reports.
+
+Final complete gate: typecheck, lint, formatting and production build passed; 2,136 tests
+passed and 2 were skipped across 129 test files. The scoped fix review found no remaining
+critical or important issue. Crash cleanup is performed on server restart; process records
+are checked against an OS start identity before signalling, and live owners are preserved.

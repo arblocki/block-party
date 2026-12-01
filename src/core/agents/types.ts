@@ -22,6 +22,8 @@ export interface ImplementerStartInput {
   disallowedTools: string[];
   timeoutMs: number;
   signal?: AbortSignal;
+  /** Headless only: explicit session environment overrides, scrubbed before launch. */
+  env?: NodeJS.ProcessEnv;
   /** Headless only: an MCP config file; passed with `--strict-mcp-config` so only it applies. */
   mcpConfigPath?: string;
   /** Called as soon as the session exists (pane opened / process spawned), before the turn ends. */

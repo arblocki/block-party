@@ -4,7 +4,8 @@ import path from 'node:path';
 import { agentEnv } from './env.js';
 import { scrubbedEnv } from '../process/env.js';
 import { LlmError } from '../llm/types.js';
-import { spawnCli, type SpawnFn } from '../llm/spawn-cli.js';
+import { defaultSpawn, spawnCli, type SpawnFn } from '../llm/spawn-cli.js';
+import { killTrackedVerifyProcess, trackVerifyProcess } from '../verify/process-groups.js';
 import { StreamParser, type ResultEvent, type StreamEvent } from './claude-stream.js';
 import type {
   ImplementerAdapter,
@@ -147,15 +148,36 @@ export function createHeadlessClaude(opts: HeadlessClaudeOptions = {}): Implemen
 
     const args = [...baseArgs(input), ...sessionFlag, '--', prompt];
     let code: number | null;
+    let reap: (() => Promise<void>) | undefined;
+    const env = agentEnv({ ...process.env, ...input.env });
+    if (input.role === 'qa') {
+      // Hooks write under the orchestrator's runs root, even when the tested app uses its own.
+      for (const key of ['BLOCK_PARTY_HOME', 'BLOCK_PARTY_RUN_ID']) {
+        if (process.env[key] === undefined) delete env[key];
+        else env[key] = process.env[key];
+      }
+    }
     try {
       const res = await spawnCli({
         command: claudeBin,
         args,
         cwd: input.cwd,
-        env: agentEnv(),
+        env,
         timeoutMs: input.timeoutMs,
         signal: ctl.signal,
-        spawnFn: opts.spawnFn,
+        spawnFn:
+          input.role === 'qa'
+            ? (command, argv, options) => {
+                const child = (opts.spawnFn ?? defaultSpawn)(command, argv, options);
+                if (child.pid)
+                  reap = trackVerifyProcess(
+                    path.join(input.runDir, 'qa-process.json'),
+                    child.pid,
+                    sessionId,
+                  );
+                return child;
+              }
+            : opts.spawnFn,
         onStdout: (chunk) => {
           writes = writes.then(async () => {
             if (logError) return;
@@ -179,6 +201,10 @@ export function createHeadlessClaude(opts: HeadlessClaudeOptions = {}): Implemen
       }
       throw err;
     } finally {
+      await reap?.();
+      if (input.role === 'qa') {
+        await killTrackedVerifyProcess(path.join(input.runDir, 'mcp-target-process.json'));
+      }
       input.signal?.removeEventListener('abort', onOuterAbort);
       if (live.get(sessionId) === ctl) live.delete(sessionId);
     }

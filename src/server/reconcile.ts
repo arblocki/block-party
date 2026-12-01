@@ -12,6 +12,7 @@ import {
   type CommandRunner,
 } from '../core/verify/docker-postgres.js';
 import { killStaleEnvironment } from '../core/verify/environment.js';
+import { killTrackedVerifyProcess, VERIFY_PROCESS_FILES } from '../core/verify/process-groups.js';
 import type { RunRow, RunStore } from '../core/store/runs.js';
 import type { AgentState, TerminalHost } from '../core/terminal/types.js';
 
@@ -27,7 +28,7 @@ export interface ReconcileOptions {
   killStale?: (dir: string) => Promise<boolean>;
 }
 
-/** The verify environment directories (`verify/round-N/<profile>/`) that still have an `env.pid`. */
+/** Verify directories that still hold environment, QA or detached target process records. */
 function staleEnvironmentDirs(runDir: string): string[] {
   const out: string[] = [];
   const root = join(runDir, 'verify');
@@ -46,7 +47,7 @@ function staleEnvironmentDirs(runDir: string): string[] {
     }
     for (const p of profiles) {
       const dir = join(root, round, p);
-      if (existsSync(join(dir, 'env.pid'))) out.push(dir);
+      if (['env.pid', ...VERIFY_PROCESS_FILES].some((f) => existsSync(join(dir, f)))) out.push(dir);
     }
   }
   return out;
@@ -288,7 +289,10 @@ export async function reconcileRuns(opts: ReconcileOptions): Promise<string[]> {
     // nothing owns it any more, so it is stopped. Only for runs handled here, never a live one.
     for (const dir of staleEnvironmentDirs(run.runDir)) {
       try {
-        const killed = await (opts.killStale ?? killStaleEnvironment)(dir);
+        let killed = await (opts.killStale ?? killStaleEnvironment)(dir);
+        for (const file of VERIFY_PROCESS_FILES) {
+          killed = (await killTrackedVerifyProcess(join(dir, file))) || killed;
+        }
         if (killed) {
           runs.appendEvent({
             runId: run.id,

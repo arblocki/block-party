@@ -301,13 +301,52 @@ describe('resumePoint: verify', () => {
     ).toBe('verify');
   });
 
-  it('does not verify when it does not apply, or the head was already pushed', () => {
+  it('does not verify when it does not apply', () => {
     expect(resumePoint(ev({ stages: base, verifyApplies: false })).kind).toBe('publish');
-    const pushed = [...base, publish()];
+  });
+
+  it.each([
+    { waitForCi: true, publish: true },
+    { waitForCi: false, publish: true },
+    { waitForCi: true, publish: false },
+  ])('verifies an already-published head before continuing with %j', (options) => {
     expect(
-      resumePoint(ev({ stages: pushed, prNumber: 7, verifyApplies: true, verifyProfiles: ['web'] }))
-        .kind,
+      resumePoint(
+        ev({
+          ...options,
+          stages: [...base, publish()],
+          prNumber: 7,
+          verifyApplies: true,
+          verifyProfiles: ['web'],
+        }),
+      ).kind,
+    ).toBe('verify');
+  });
+
+  it('continues CI when the published head has all required verification', () => {
+    expect(
+      resumePoint(
+        ev({
+          stages: [...base, verified('web'), verified('api'), publish()],
+          prNumber: 7,
+          verifyApplies: true,
+          verifyProfiles: ['web', 'api'],
+        }),
+      ).kind,
     ).toBe('wait_ci');
+  });
+
+  it('verifies missing profiles even when another profile passed before publication', () => {
+    expect(
+      resumePoint(
+        ev({
+          stages: [...base, verified('web'), publish()],
+          prNumber: 7,
+          verifyApplies: true,
+          verifyProfiles: ['web', 'api'],
+        }),
+      ).kind,
+    ).toBe('verify');
   });
 
   it('verifies before resting for review when publishing is off', () => {

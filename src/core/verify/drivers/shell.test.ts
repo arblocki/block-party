@@ -87,6 +87,7 @@ describe('mcp-client driver', () => {
     expect(spec.command).toBe(process.execPath);
     expect(spec.args.join(' ')).toMatch(/verify-drivers[/\\]mcp-client\.(js|ts)/);
     expect(spec.env).toEqual({
+      BP_TARGET_PROCESS_FILE: '/run/mcp-target-process.json',
       BP_TARGET_COMMAND: 'node',
       BP_TARGET_ARGS: '["server.js","--port","4010"]',
       BP_TARGET_ENV: '{"P":"4010"}',

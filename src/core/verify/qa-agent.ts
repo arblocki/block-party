@@ -9,9 +9,10 @@ import {
 import type { ImplementerAdapter, ImplementerSession, TurnOutcome } from '../agents/types.js';
 import type { VerifyProfile } from './config.js';
 import { mcpServerName, type Driver, type DriverContext, type DriverRegistry } from './drivers.js';
-import type { EnvironmentHandle } from './environment.js';
+import { verificationEnv, type EnvironmentHandle } from './environment.js';
 import { unsafeBashCommand } from './bash-rules.js';
 import { QaError } from './errors.js';
+import { VERIFY_PROCESS_FILES } from './process-groups.js';
 import { buildQaPrompt } from './prompt.js';
 import { normalizeResults, type CriterionResult } from './results.js';
 
@@ -77,9 +78,14 @@ export function qaPermissions(
   // allowed above is refused outright under permission mode `dontAsk`.
   const denied: string[] = [
     `Edit(${absoluteRule(worktree)}/**)`,
-    ...['mcp.json', 'settings.json', 'agents.json', 'prompt.md', 'events.jsonl'].map(
-      (f) => `Edit(${absoluteRule(join(dir, f))})`,
-    ),
+    ...[
+      'mcp.json',
+      'settings.json',
+      'agents.json',
+      'prompt.md',
+      'events.jsonl',
+      ...VERIFY_PROCESS_FILES,
+    ].map((f) => `Edit(${absoluteRule(join(dir, f))})`),
     `Edit(${absoluteRule(join(worktree, '.claude'))}/**)`,
     // The run directory is `<runDir>/verify/round-N/<profile>/`: the pipeline's own files.
     ...protectedRunFiles(dirname(dirname(dirname(dir)))),
@@ -185,6 +191,7 @@ export async function runQaAgent(o: RunQaOptions): Promise<QaOutcome> {
     const r = await o.adapter.start({
       runId: o.runId,
       role: 'qa',
+      env: verificationEnv(o.profile, o.env.vars),
       cwd: o.worktree,
       runDir: o.dir,
       prompt,
