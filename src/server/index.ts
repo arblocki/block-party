@@ -13,6 +13,7 @@ import {
   reopenStrandedRests,
   resumeOnRestart,
   shutdownInterruptedRuns,
+  sweepLeftoverDatabases,
 } from './reconcile.js';
 import { createHerdrHost } from '../core/terminal/index.js';
 import { attachTerminalUpgrade, createTerminal } from './terminal.js';
@@ -44,6 +45,8 @@ export async function startServer(opts: {
   if (reconciled.length > 0) {
     console.log(`Marked ${reconciled.length} run(s) interrupted: ${reconciled.join(', ')}`);
   }
+  const swept = await sweepLeftoverDatabases({ runs: opts.store.runs });
+  if (swept.length > 0) console.log(`Removed ${swept.length} leftover test database(s)`);
   // A resting run whose answer was taken but never carried out gets its question back.
   const reopened = reopenStrandedRests(opts.store.runs);
   if (reopened.length > 0) {

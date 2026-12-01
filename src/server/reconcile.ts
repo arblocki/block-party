@@ -6,6 +6,7 @@ import { RunConfigSchema } from '../core/run/config.js';
 import { reopenRestDecision, RESUME_OPTIONS } from '../core/run/rest-decision.js';
 import { interruptedBody } from '../core/run/pipeline-helpers.js';
 import { loadRunState, saveRunState } from '../core/run/run-state.js';
+import { sweepVerifyContainers, type CommandRunner } from '../core/verify/docker-postgres.js';
 import { killStaleEnvironment } from '../core/verify/environment.js';
 import type { RunRow, RunStore } from '../core/store/runs.js';
 import type { AgentState, TerminalHost } from '../core/terminal/types.js';
@@ -55,6 +56,33 @@ export function pidAlive(pid: number): boolean {
   } catch (e) {
     return (e as NodeJS.ErrnoException).code !== 'ESRCH';
   }
+}
+
+/**
+ * Removes the test databases a crashed server left behind. A container is kept when its run is
+ * being verified by a live process that is not this one (a second server sharing Docker), or
+ * when the process that created it is another live one on this host. At startup this server
+ * owns no run yet, so everything else is removed. Returns the container ids it removed.
+ */
+export async function sweepLeftoverDatabases(opts: {
+  runs: RunStore;
+  run?: CommandRunner;
+  isAlive?: (pid: number) => boolean;
+  hostname?: string;
+  selfPid?: number;
+}): Promise<string[]> {
+  const isAlive = opts.isAlive ?? pidAlive;
+  const host = opts.hostname ?? osHostname();
+  const self = opts.selfPid ?? process.pid;
+  const otherLive = (pid: number | null) => pid !== null && pid !== self && isAlive(pid);
+  return sweepVerifyContainers((runId, containerPid) => {
+    if (otherLive(containerPid)) return true;
+    const run = opts.runs.getRun(runId);
+    if (!run || run.stage !== 'verifying') return false;
+    // Another host's run: this machine cannot tell whether it is alive, so it is kept.
+    if (run.ownerHost !== host) return true;
+    return otherLive(run.ownerPid);
+  }, opts.run);
 }
 
 /** The attach command the run's last `implementer.session` event recorded, if any. */

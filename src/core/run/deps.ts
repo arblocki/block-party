@@ -7,6 +7,7 @@ import { HookWatcher } from '../agents/hook-events.js';
 import type { ImplementerAdapter } from '../agents/types.js';
 import { loadProjectChecks } from '../checks/load.js';
 import { runChecks } from '../checks/run.js';
+import { createDockerPostgres } from '../verify/docker-postgres.js';
 import { defaultDrivers } from '../verify/drivers.js';
 import { createGit } from '../git/index.js';
 import { createGitHubClient, createOctokitClients } from '../github/client.js';
@@ -64,7 +65,11 @@ export async function createRunDeps(opts: CreateRunDepsOptions): Promise<Pipelin
     github: async () => createGitHubClient(createOctokitClients(await resolveToken())),
     createLog: (dir) => new RunLog(dir, echo ? { echo } : {}),
     // The QA agent is always headless, whatever mode the implementer runs in.
-    verify: { drivers: defaultDrivers(), adapter: createHeadlessClaude() },
+    verify: {
+      drivers: defaultDrivers(),
+      database: createDockerPostgres(),
+      adapter: createHeadlessClaude(),
+    },
     hookArgv: hookArgv(),
     sandboxWritableDirs: () => pnpmStoreDirs(),
     ...(opts.store ? { store: opts.store } : {}),

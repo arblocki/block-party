@@ -12,6 +12,7 @@ import {
   reopenStrandedRests,
   resumeOnRestart,
   shutdownInterruptedRuns,
+  sweepLeftoverDatabases,
 } from './reconcile.js';
 
 const HOST = 'this-host';
@@ -653,5 +654,60 @@ describe('reconcile of a planning run', () => {
       store.runs.listEvents('r20260101-aaaaaa').find((e) => e.type === 'reconcile.pane_alive')
         ?.payload,
     ).toMatchObject({ agent: 'planner' });
+  });
+});
+
+describe('sweepLeftoverDatabases', () => {
+  /** A docker whose `ps` lists the given containers (id, run, creating pid). */
+  function fakeDocker(containers: Array<[string, string, string]>) {
+    const calls: string[][] = [];
+    const run = async (_cmd: string, args: string[]) => {
+      calls.push(args);
+      return args[0] === 'ps' ? containers.map((c) => c.join('\t')).join('\n') : '';
+    };
+    return { calls, run };
+  }
+  const removed = (calls: string[][]) => calls.filter((a) => a[0] === 'rm').map((a) => a[2]);
+  const sweep = (docker: ReturnType<typeof fakeDocker>) =>
+    sweepLeftoverDatabases({
+      runs: store.runs,
+      run: docker.run,
+      hostname: HOST,
+      isAlive: (pid) => pid === LIVE || pid === 9000,
+      selfPid: 9000,
+    });
+
+  it('removes containers of unknown, dead-owner and non-verifying runs', async () => {
+    addRun('r20260101-aaaaaa', { stage: 'verifying', ownerPid: DEAD });
+    addRun('r20260101-bbbbbb', { stage: 'complete', ownerPid: LIVE });
+    const docker = fakeDocker([
+      ['c1', 'r20260101-aaaaaa', '4001'],
+      ['c2', 'r20260101-bbbbbb', '4001'],
+      ['c3', 'r-unknown', ''],
+    ]);
+    expect(await sweep(docker)).toEqual(['c1', 'c2', 'c3']);
+    expect(removed(docker.calls)).toEqual(['c1', 'c2', 'c3']);
+  });
+
+  it('keeps what another live server on this machine owns', async () => {
+    addRun('r20260101-aaaaaa', { stage: 'verifying', ownerPid: LIVE });
+    addRun('r20260101-cccccc', { stage: 'verifying', ownerHost: 'other' });
+    const docker = fakeDocker([
+      ['c1', 'r20260101-aaaaaa', '4002'],
+      // Created by another live process, in a store this server cannot see.
+      ['c2', 'r-elsewhere', '4002'],
+      ['c3', 'r20260101-cccccc', '4001'],
+      ['c4', 'r-gone', '4001'],
+    ]);
+    expect(await sweep(docker)).toEqual(['c4']);
+  });
+
+  it('is a no-op when docker is absent', async () => {
+    const run = async () => {
+      throw new Error('docker: command not found');
+    };
+    expect(
+      await sweepLeftoverDatabases({ runs: store.runs, run, hostname: HOST, isAlive: () => false }),
+    ).toEqual([]);
   });
 });
