@@ -3,7 +3,7 @@ import { api, ApiError, jsonBody } from '../api';
 import { canStart, MAX_DESCRIPTION_CHARS, toRunRequest, type NewRunState } from '../lib/newRun';
 import { HOME_HREF, runHref } from '../lib/route';
 import type { Project, ValidatePlanResponse } from '../types';
-import { headingText, sectionHeading, TopBar } from './AppShell';
+import { AppFooter, headingText, sectionHeading, TopBar } from './AppShell';
 import { RepoChooser } from './RepoChooser';
 
 const DEBOUNCE_MS = 400;
@@ -317,6 +317,7 @@ export function NewRun() {
           </a>
         </div>
       </form>
+      <AppFooter />
     </div>
   );
 }

@@ -27,3 +27,12 @@ export function TopBar() {
     </div>
   );
 }
+
+/** Quiet one-line footer at the bottom of every app-shell page. */
+export function AppFooter() {
+  return (
+    <footer className="mt-10 text-center text-xs text-muted">
+      block-party runs on your computer.
+    </footer>
+  );
+}

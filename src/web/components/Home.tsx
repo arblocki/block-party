@@ -4,7 +4,7 @@ import { orderRuns, runProject } from '../lib/home';
 import { stageNoteLabel } from '../lib/plans';
 import { NEW_RUN_HREF, prHref, relativeTime, runHref } from '../lib/route';
 import type { InboxDecision, RunSummary } from '../types';
-import { sectionHeading, TopBar } from './AppShell';
+import { AppFooter, sectionHeading, TopBar } from './AppShell';
 import { DecisionItem } from './DecisionItem';
 import { listClass } from './PickerShell';
 import { StageBadge } from './StageBadge';
@@ -171,6 +171,7 @@ export function Home() {
       <div className="mx-auto max-w-4xl px-4 py-6">
         <TopBar />
         <Intro />
+        <AppFooter />
       </div>
     );
   }
@@ -226,6 +227,7 @@ export function Home() {
           </ul>
         )}
       </section>
+      <AppFooter />
     </div>
   );
 }
