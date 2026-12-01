@@ -110,6 +110,27 @@ Artifacts land in `~/.block-party/runs/<runId>/` (`run.json`, `run-events.jsonl`
 `briefs/`, `reports/`, `checks/`, `reviews/round-N/`, `inputs/`, `logs/`) and the worktree in
 `~/.block-party/worktrees/<owner>__<repo>/<runId>/`. Nothing is deleted automatically.
 
+## Testing changes
+
+A change that touches a database can be tested against a throwaway Postgres that block-party
+starts in Docker for the run (loopback only, random password) and always removes. The test
+agent reaches it through the `sql` driver and runs your named commands through `shell`:
+
+```yaml
+verify:
+  profiles:
+    - name: db
+      when: ['migrations/**']
+      environment:
+        database: { engine: postgres }
+      commands:
+        migrate-up: pnpm db:migrate
+        migrate-down: pnpm db:rollback
+      drivers: [sql, shell]
+```
+
+The URL is available to your commands as `DATABASE_URL`. Docker must be running.
+
 ## Authentication
 
 The GitHub token is resolved in this order:
